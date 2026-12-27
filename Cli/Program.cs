@@ -22,6 +22,7 @@ try
 {
     if (string.Equals(Path.GetFileName(Environment.ProcessPath), SkillLauncher.Name, StringComparison.OrdinalIgnoreCase))
         return SkillLauncher.Forward(args);
+    using var activity = OperatingSystem.IsWindows() && args[0] == "ask" ? ActivityGuard.Enter(false) : null;
     var settings = Preferences.Load(out var warning);
     if (args is ["doctor" or "providers"] or ["doctor" or "providers", "--json"])
     {

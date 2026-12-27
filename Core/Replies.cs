@@ -71,7 +71,24 @@ public static class Replies
 
         if (root.TryGetProperty("denied_actions", out var denied) &&
             (denied.ValueKind != JsonValueKind.Array || denied.GetArrayLength() != 0))
-            throw new InvalidDataException("Antigravity denied a tool request. Check for partial changes before continuing. Do not retry automatically.");
+        {
+            // Never copy raw commands or arguments into plaintext history.
+            var tool = "tool request";
+            if (denied.ValueKind == JsonValueKind.Array && denied[0].ValueKind == JsonValueKind.Object)
+            {
+                var first = denied[0];
+                if (TryGetString(first, "tool_name", out var name) || TryGetString(first, "tool", out name) ||
+                    TryGetString(first, "action", out name))
+                    tool = name switch
+                    {
+                        "Bash" or "PowerShell" or "command" or "run_command" => $"shell command ({name})",
+                        "Read" or "Glob" or "Grep" => $"file request ({name})",
+                        _ => tool
+                    };
+            }
+            throw new InvalidDataException($"Antigravity denied a {tool}. The non-interactive CLI cannot prompt for approval. " +
+                "For read-only reviews use built-in file tools. Check for partial changes before continuing. Do not retry automatically.");
+        }
 
         if (!TryGetString(root, "conversation_id", out var id) || !IsValidUuid(id))
             throw new InvalidDataException("Antigravity response has an invalid conversation ID.");

@@ -46,7 +46,8 @@ if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
     }
     bool reviewing = Environment.GetEnvironmentVariable("AGENT_RALLY_DEPTH") == "2";
     if ((!editing && !args.Contains(codex ? "read-only" : "plan")) ||
-        (editing && !codex && !claude && (!args.Contains("--sandbox") || !args.Contains("--no-server"))) ||
+        (!codex && !claude && (!args.Contains("--sandbox") || !args.Contains("--no-server") ||
+            args.Contains("--dangerously-skip-permissions") || prompt.Contains("Do not run shell commands") == editing)) ||
         (reviewing && (editing || !prompt.Contains("Review the current workspace") || !prompt.Contains("example.txt"))) ||
         (!reviewing && Environment.GetEnvironmentVariable("AGENT_RALLY_DEPTH") != "1") ||
         !prompt.EndsWith(task, StringComparison.Ordinal)) return 2;

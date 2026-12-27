@@ -62,6 +62,11 @@ static class LauncherChecks
             catch (InvalidDataException) { }
             moved.EnsureLauncher();
             CheckCommand(true);
+            try { first.CleanUp(true, false, false); throw new Exception("Removed another copy's launcher"); }
+            catch (IOException) { }
+            CheckCommand(true);
+            if (moved.CleanUp(true, false, false).Count != 0 || File.Exists(SkillLauncher.Entry) || File.Exists(SkillLauncher.Registration))
+                throw new Exception("Incomplete launcher cleanup");
         }
         finally { Environment.SetEnvironmentVariable("AGENT_RALLY_HOME", previous); }
     }

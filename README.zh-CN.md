@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.8.2-2563eb" alt="Version 0.8.2" />
+  <img src="https://img.shields.io/badge/version-0.8.3-2563eb" alt="Version 0.8.3" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20跨平台%20CLI-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
 </p>
@@ -18,7 +18,8 @@
 <p align="center">
   <a href="README.md">English</a> ·
   简体中文 ·
-  <a href="docs/V0.8.2.md">更新日志</a> ·
+  <a href="https://github.com/CC-ERROR/AgentRally/releases/latest"><strong>下载 Windows x64 便携版</strong></a> ·
+  <a href="docs/V0.8.3.md">更新日志</a> ·
   <a href="docs/V0.8.md">会话管理</a>
 </p>
 
@@ -147,6 +148,17 @@ agent-rally-cli ask antigravity --write --task "修改 README.md 的安装步骤
 - 右键左侧条目或悬停点击 **···** 可置顶、移动、复制链接或纯 ID、打开工作目录、导出 Markdown、重命名（`F2`）或删除（`Delete`）。删除文件夹保留会话；删除整组对话会删除该组下的全部本地记录（含筛选隐藏项）；删除卡在「进行中」的记录不会中止运行中的任务，也不会因晚到回复而复活。以上操作均不影响项目文件及助手原生聊天记录。
 - CLI 支持 `--from` 搭配 `--source-session UUID` 与 `--source-title "原始标题"` 用于本地分组；AgentRally 不会扫描助手的原生聊天数据库。
 
+### 清空历史与卸载
+
+在 **设置 → 存储与隐私** 中选择 **清空…**，确认路径后清空当前数据库中的对话、别名、置顶和分类，包括筛选隐藏的对话。空数据库、其他历史目录、导出的 Markdown 和助手原生记录会保留。
+
+1. 等待协作结束，退出其他便携版。需要留存的记录请先导出。
+2. 选择 **卸载与清理 → 选择清理项**。默认移除已配置的技能目录内由 AgentRally 管理的技能（含停用项）、固定入口和注册信息。手改文件和冲突路径会跳过。
+3. 设置和历史默认保留。按需勾选删除设置或清空当前历史，选择 **清理并退出** 并确认。退出后手动删除便携包文件，保留自己放入的文件。
+4. 如果程序无法启动，先从托盘退出并确认没有任务。在各助手技能目录中仅移除确认由本程序生成且未手改的 `ask-*/SKILL.md`。在配置根目录（默认 `%LOCALAPPDATA%\AgentRally\v1`，可由 `AGENT_RALLY_HOME` 指定）核对 `installation.json` 指向的 CLI，确认其他副本不再需要后移除该文件和 `bin\agent-rally.exe`。保留共享目录。更换过路径的用户还需检查原目录。
+
+**设置 → 关于** 提供 GitHub、许可证和最新发布页入口。检查更新只打开浏览器。
+
 ### 存储位置与隐私说明
 
 - **默认路径** — `settings.json` 与 `AgentRally.db` 默认位于 `%LOCALAPPDATA%\AgentRally\v1`。请勿将配置与数据库放入交给助手访问的项目目录中。
@@ -202,4 +214,4 @@ dotnet run --project Smoke -c Release -- .\Cli\bin\Release\net8.0\agent-rally-cl
 
 ## 声明
 
-独立项目，未捆绑任何 AI 服务。项目开源许可证尚未确定，[第三方声明](notices/README.md) 仅适用于所使用依赖。
+独立项目，未捆绑任何 AI 服务。项目采用 [GNU AGPL v3](LICENSE)，[第三方声明](notices/README.md) 仅适用于所使用依赖。

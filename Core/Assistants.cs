@@ -80,7 +80,12 @@ sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy", ".ge
     {
         if (t.Write && !CanEdit) throw new InvalidOperationException("Windows sandbox support unavailable. Use --read-only for Antigravity.");
         Add(info, "--output-format", "json", "--mode", t.Write ? "accept-edits" : "plan", "--print-timeout", $"{Math.Max(1, settings.TimeoutMinutes - 1)}m");
-        if (t.Write || review) Add(info, "--sandbox", "--no-server");
+        // Use the same isolated server for direct read-only requests and nested reviews.
+        Add(info, "--sandbox", "--no-server");
+        if (!t.Write)
+            prompt = "Non-interactive review. Use only built-in file listing, search and read tools for inspection. " +
+                "Do not run shell commands (including Bash and PowerShell) or request approval. " +
+                "If access is unavailable, report the limitation and answer from available evidence.\n" + prompt;
         Model(info, t);
         if (t.Session.Length > 0) Add(info, "--conversation", t.Session);
         Add(info, "-p", prompt);

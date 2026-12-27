@@ -53,14 +53,50 @@ public sealed class WorkspaceViewModel : ObservableObject
         return changed;
     }
 
-    public IEnumerable<SkillSetup> DisabledSkills()
+    SkillSetup[] AllSkills()
     {
-        var active = Skills().Select(s => s.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var seen = new HashSet<string>(active, StringComparer.OrdinalIgnoreCase);
         var all = new Preferences();
         foreach (var a in Assistants.All)
             all = all.Update(a.Id, a.Defaults with { SkillsRoot = Saved.For(a.Id).SkillsRoot });
-        foreach (var skill in SkillSetup.For(all, Home, SkillEntry))
+        return SkillSetup.For(all, Home, SkillEntry);
+    }
+
+    internal List<string> CleanUp(bool components, bool settings, bool history)
+    {
+        using var guard = ActivityGuard.Enter(true);
+        var fresh = Preferences.Load(out var problem);
+        if (problem != null) throw new InvalidDataException(problem);
+        if (Draft != Saved || JsonSerializer.Serialize(fresh) != JsonSerializer.Serialize(Saved))
+            throw new IOException(Saved.InterfaceLanguage() == "zh-CN" ? "设置已更改，请先保存或重新打开设置。" : "Settings changed. Save or reopen settings first.");
+        var skipped = new List<string>();
+        if (components)
+        {
+            SkillLauncher.CheckOwner(CliPath, PublishedCliHash);
+            foreach (var skill in AllSkills())
+            {
+                var state = skill.Inspect();
+                if (state == InstallState.Missing) continue;
+                // A valid managed file can belong to a different AGENT_RALLY_HOME.
+                if (state == InstallState.Conflict || (state == InstallState.Outdated && !skill.UsesLauncher()))
+                    skipped.Add(skill.FileName);
+                else skill.Uninstall();
+            }
+            SkillLauncher.Unregister(CliPath, PublishedCliHash);
+        }
+        if (history) History.Clear(Saved.DataDirectory());
+        if (settings && File.Exists(Preferences.FilePath))
+        {
+            if (File.GetAttributes(Preferences.FilePath).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException($"Linked settings file: {Preferences.FilePath}");
+            File.Delete(Preferences.FilePath);
+        }
+        return skipped;
+    }
+
+    public IEnumerable<SkillSetup> DisabledSkills()
+    {
+        var seen = Skills().Select(s => s.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var skill in AllSkills())
         {
             if (skill.Conflict || !seen.Add(skill.FileName)) continue;
             InstallState state;

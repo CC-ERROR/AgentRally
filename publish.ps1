@@ -25,6 +25,7 @@ try {
         Move-Item -LiteralPath (Join-Path $out $exe) -Destination $bundle
     }
 
+    Copy-Item -LiteralPath LICENSE -Destination $bundle
     $files = @(
         'notices/WPF-UI.md','notices/WPF-UI.txt','notices/Toolkit.md','notices/Toolkit.txt',
         'notices/README.md','notices/Apache-2.0.txt','notices/Microsoft.Data.Sqlite.txt')

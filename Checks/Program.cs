@@ -36,6 +36,7 @@ class Program
             }
             ManagedSkillChecks.Run(root.FullName);
             LibraryChecks.Run(root.FullName);
+            CleanupChecks.Run(root.FullName);
             Check(true, "managed install, repair, uninstall, conflict and traversal");
             var acknowledged = new Preferences { SetupCompleted = true, SetupVersion = Preferences.CurrentSetupVersion };
             var pref = (acknowledged with { Theme = english ? "light" : "dark", RefreshSeconds = 0 })
@@ -122,6 +123,19 @@ class Program
             t = t with { Question = t.Question + "\r\n" };
             var info = Runner.Prepare(t, "test.exe", pref);
             Check(info.Environment["AGENT_RALLY_DEPTH"] == "1" && info.ArgumentList.Contains("plan") && info.ArgumentList.Contains(id), "agy arguments");
+            Check(info.ArgumentList.Contains("--sandbox") && info.ArgumentList.Contains("--no-server") &&
+                !info.ArgumentList.Contains("--dangerously-skip-permissions") &&
+                info.ArgumentList[^1].Contains("Do not run shell commands"), "non-interactive agy file review");
+            try
+            {
+                Replies.Antigravity(json.Insert(1, "\"denied_actions\":[{\"action\":\"Bash\",\"command\":\"private-value\"}],"));
+                throw new Exception("denied command accepted");
+            }
+            catch (InvalidDataException ex)
+            {
+                Check(ex.Message.Contains("Bash") && ex.Message.Contains("non-interactive") &&
+                    !ex.Message.Contains("private-value"), "explain agy denial without logging command contents");
+            }
             var other = Runner.Prepare(t with { Target = "codex" }, "test.exe", pref);
             Check(other.ArgumentList.Contains("read-only") && other.ArgumentList.Contains("resume"), "codex arguments");
             using (var db = new History())
@@ -373,6 +387,21 @@ class Program
             foreach (var n in new[] { 1, 2, 3, 4, 5, 6, 0 })
             {
                 Click((Button)sections.Children[n]);
+                if (n == 5)
+                {
+                    var panel = (StackPanel)form.Children[form.Children.Count - 1];
+                    var buttons = form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>()
+                        .SelectMany(p => p.Children.OfType<Button>());
+                    Click(buttons.Single(b => Equals(b.Content, english ? "Options" : "选择清理项")));
+                    var flags = panel.Children.OfType<CheckBox>().ToList();
+                    Check(panel.Visibility == Visibility.Visible && flags.Count == 2 && flags.All(b => b.IsChecked == false),
+                        "uninstall defaults keep settings and history");
+                }
+                if (n == 6)
+                {
+                    Check(form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>()
+                        .SelectMany(p => p.Children.OfType<Button>()).Count() == 3, "about links");
+                }
                 if (n == 1)
                 {
                     Check(form.Children.OfType<Wpf.Ui.Controls.Card>().Count() == 2, "skill cards grouped by caller");

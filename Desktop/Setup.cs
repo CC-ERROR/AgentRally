@@ -480,6 +480,70 @@ public partial class MainWindow
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(current.DataDirectory()) { UseShellExecute = true }); }
             catch (Exception ex) { ErrorText.Text = ex.Message; }
         }));
+        Row(L("清空历史记录", "Clear history"),
+            L("仅清空当前数据库中的所有对话和分类，保留设置和技能。", "Clear all conversations and folders in this database. Keep settings and skills."),
+            ActionButton(L("清空…", "Clear…"), () => RunCleanup(false, false, true)));
+        var choices = new StackPanel { Visibility = Visibility.Collapsed };
+        Row(L("卸载与清理", "Uninstall and clean up"),
+            L("移除已配置的技能目录中的受管技能和固定入口。默认保留设置和历史记录。",
+              "Remove managed skills in configured folders and the launcher. Settings and history are kept by default."),
+            ActionButton(L("选择清理项", "Options"), () =>
+            {
+                choices.Visibility = choices.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                if (choices.Visibility == Visibility.Visible) SettingsScroll.ScrollToEnd();
+            }));
+        CheckBox Option(string label)
+        {
+            var box = new CheckBox { Content = label, Foreground = Paint("Ink"), Margin = new(0, 8, 0, 0) };
+            choices.Children.Add(box);
+            return box;
+        }
+        var settings = Option(L("同时删除 settings.json", "Also delete settings.json"));
+        var history = Option(L("同时清空当前历史记录和分类", "Also clear current history and folders"));
+        var exit = ActionButton(L("清理并退出…", "Clean up and exit…"),
+            () => RunCleanup(true, settings.IsChecked == true, history.IsChecked == true));
+        exit.HorizontalAlignment = HorizontalAlignment.Right;
+        choices.Children.Add(exit);
+        Form.Children.Add(choices);
+    }
+
+    void RunCleanup(bool uninstall, bool settings, bool history)
+    {
+        if (draft != current)
+        {
+            ErrorText.Text = L("请先保存或放弃设置更改。", "Save or discard changes first.");
+            return;
+        }
+        var title = uninstall ? L("清理并退出", "Clean up and exit") : L("清空历史记录", "Clear history");
+        bool Confirm(string message) => MessageBox.Show(this, message, title, MessageBoxButton.YesNo,
+            MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        if (uninstall && !Confirm(L("移除所有受管技能（含停用项）和固定入口，然后退出？手改文件、助手和项目文件会保留。",
+            "Remove managed skills (including disabled ones) and the launcher, then exit? Custom files, assistants and projects are kept.") +
+            "\n\n" + SkillLauncher.Entry + (settings ? "\n" + L("删除设置：", "Delete settings: ") + Preferences.FilePath : "") +
+            (history ? "\n" + L("同时清空当前历史记录。", "Also clear current history.") : ""))) return;
+        if (history && !Confirm(L("永久清空下列数据库中的全部对话、别名、置顶和分类，包括筛选隐藏项？此操作无法撤销。",
+            "Permanently clear all conversations, aliases, favorites and folders, including filtered items? This cannot be undone.") +
+            "\n\n" + Path.Combine(current.DataDirectory(), "AgentRally.db"))) return;
+        try
+        {
+            var skipped = vm.CleanUp(uninstall, settings, history);
+            if (!uninstall)
+            {
+                vm.Refresh();
+                ErrorText.Text = L("当前历史记录已清空。", "Current history cleared.");
+                return;
+            }
+            var summary = L("清理后将退出。退出后可手动删除便携包文件。", "AgentRally will exit. You can then delete the portable package files.");
+            if (skipped.Count > 0) summary += "\n\n" + L("已跳过手改文件或冲突路径：", "Skipped modified files or conflicting paths:") +
+                "\n" + string.Join("\n", skipped);
+            MessageBox.Show(this, summary, title, MessageBoxButton.OK, MessageBoxImage.Information);
+            Application.Current.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, L("清理未完成，请检查以下提示。已完成的操作不会撤销。\n", "Cleanup incomplete. Completed steps are not undone.\n") +
+                ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     void CommunicationRow()
@@ -582,6 +646,16 @@ public partial class MainWindow
     void AboutPanel()
     {
         Form.Children.Add(Caption("AgentRally " + App.ReleaseVersion.ToString(3), 21, "Ink", true));
+        const string repo = "https://github.com/CC-ERROR/AgentRally";
+        Button Link(string label, string path) => ActionButton(label + " ↗", () =>
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(repo + path) { UseShellExecute = true }); }
+            catch (Exception ex) { ErrorText.Text = ex.Message; }
+        });
+        Row(L("版本更新", "Updates"), L("在浏览器中查看最新发布版本。", "View the latest release in your browser."),
+            Link(L("检查更新", "Check for updates"), "/releases/latest"));
+        Row(L("项目主页", "Project"), "CC-ERROR / AgentRally", Link("GitHub", ""));
+        Row(L("开源许可证", "License"), "GNU AGPL v3", Link(L("查看许可证", "View license"), "/blob/main/LICENSE"));
         Row(L("安装位置", "Application folder"), AppContext.BaseDirectory, Caption("Windows x64", 13, "Muted"));
         Row(L("设置文件", "Settings"), Preferences.FilePath, Caption("JSON", 13, "Muted"));
         Form.Children.Add(Caption(L("独立项目，未捆绑任何 AI 服务。使用助手可能消耗服务额度。", "Independent project. No AI providers are bundled. Provider requests may consume quota."), 13, "Muted"));

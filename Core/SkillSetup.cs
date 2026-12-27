@@ -43,6 +43,10 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
         }).ToArray();
     }
 
+    string PowerShellCommand => "& '" + Executable.Replace("'", "''") + "' ";
+
+    public bool UsesLauncher() => File.ReadAllText(FileName).Contains(PowerShellCommand, StringComparison.OrdinalIgnoreCase);
+
     public string Render()
     {
         using var stream = typeof(SkillSetup).Assembly.GetManifestResourceStream("agent-rally-template.md")
@@ -51,7 +55,6 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
         var template = reader.ReadToEnd().Replace("\r\n", "\n");
         if (Executable.Any(char.IsControl) || Executable.Contains("\x60\x60\x60"))
             throw new InvalidDataException("Unsupported executable path.");
-        var command = "& '" + Executable.Replace("'", "''") + "' ";
         var bash = "'" + Executable.Replace("\\", "/").Replace("'", "'\"'\"'") + "'";
         var spec = Assistants.Get(Target);
         return template.Replace("{{target}}", Target).Replace("{{source}}", Source)
@@ -59,7 +62,7 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
             .Replace("{{manual}}", Assistants.Get(Source).ExplicitInvocationOnly ? "disable-model-invocation: true\n" : "")
             .Replace("{{limit}}", spec.FileEditsOnly
                 ? "仅当 writeMode 为 file-edit 且本轮获准修改时，才可委派项目文件的新建和编辑。不能运行终端命令。由发起方按授权执行测试并说明未验证项。\nDelegate project file edits only when writeMode is file-edit and the task is authorized. No shell. Run permitted tests as the caller and report unverified work.\n" : "")
-            .Replace("\nagent-rally-cli ", "\n" + command)
+            .Replace("\nagent-rally-cli ", "\n" + PowerShellCommand)
             .Replace("{{bash}}", "Bash 等效命令 / Bash equivalents (pipe UTF-8 stdin)\n" +
                 $"~~~bash\n{bash} language --json\n# No project / 无项目\n{bash} ask {Target} --from {Source} --no-project --task - --read-only --json\n# Verified project only / 仅在已确认的项目中\n{bash} ask {Target} --from {Source} --cwd \"$PWD\" --task - --read-only --json\n~~~");
     }

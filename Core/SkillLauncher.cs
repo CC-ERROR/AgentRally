@@ -47,6 +47,7 @@ public static class SkillLauncher
 
     public static void Register(string cli, string expectedHash)
     {
+        using var activity = OperatingSystem.IsWindows() ? ActivityGuard.Enter(false) : null;
         using var source = OpenCli(cli);
         if (!string.Equals(Digest(source), expectedHash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("CLI does not match AgentRally. Extract both files from the same package.");
@@ -73,6 +74,30 @@ public static class SkillLauncher
             if (File.ReadAllBytes(Registration).AsSpan().SequenceEqual(data)) return;
         }
         Replace(Registration, stream => stream.Write(data));
+    }
+
+    public static void CheckOwner(string cli, string? expectedHash)
+    {
+        if (!File.Exists(Registration) && !File.Exists(Entry)) return;
+        RejectLink(History.Root);
+        RejectLink(Registration);
+        var owner = JsonSerializer.Deserialize<Installation>(File.ReadAllText(Registration));
+        if (expectedHash == null || !string.Equals(owner?.CliPath, cli, StringComparison.OrdinalIgnoreCase))
+            throw new IOException($"Launcher belongs to another installation. Check {Registration}");
+        if (!File.Exists(Entry)) return;
+        RejectLink(Folder);
+        RejectLink(Entry);
+        using var file = File.OpenRead(Entry);
+        if (!string.Equals(Digest(file), expectedHash, StringComparison.OrdinalIgnoreCase))
+            throw new IOException($"Launcher changed. Check {Entry}");
+    }
+
+    public static void Unregister(string cli, string? expectedHash)
+    {
+        CheckOwner(cli, expectedHash);
+        if (!File.Exists(Registration)) return;
+        if (File.Exists(Entry)) File.Delete(Entry);
+        File.Delete(Registration);
     }
 
     public static int Forward(string[] args)

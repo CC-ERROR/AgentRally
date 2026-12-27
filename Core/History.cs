@@ -179,6 +179,31 @@ public sealed class History : IDisposable
         cmd.ExecuteNonQuery();
     }
 
+    public static void Clear(string directory)
+    {
+        var path = Path.Combine(directory, "AgentRally.db");
+        if (!File.Exists(path)) return;
+        if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException($"Cannot clear a linked database: {path}");
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = path, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString());
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            PRAGMA secure_delete=ON;
+            DELETE FROM turn_origins;
+            DELETE FROM turn_routes;
+            DELETE FROM write_turns;
+            DELETE FROM sessions;
+            DELETE FROM library;
+            DELETE FROM turns;
+            """;
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
     public void DeleteSession(Turn item) => DeleteSessions([item]);
 
     public void DeleteSessions(IEnumerable<Turn> items, string? previous = null, string? layout = null, int? expectedTurns = null)
