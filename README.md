@@ -1,26 +1,63 @@
-# AgentRally 0.8.2
+<p align="center">
+  <img src="docs/logo.png" width="96" alt="AgentRally logo" />
+</p>
 
-English · [简体中文](README.zh-CN.md) · [Release notes](docs/V0.8.2.md) · [Conversation management](docs/V0.8.md)
+<h1 align="center">AgentRally</h1>
 
-Connect Codex, Antigravity and Claude Code through local CLIs. Request a review or delegate edits within configured limits. Claude Code can review or edit project files when authorized.
+<p align="center">
+  <strong>Connect Codex, Antigravity, and Claude Code through local CLIs.</strong><br />
+  Request code reviews, delegate edits within configured limits, and manage collaboration history locally.
+</p>
 
-![First launch setup guide](docs/guide-en.png)
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.8.2-2563eb" alt="Version 0.8.2" />
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Cross--Platform%20CLI-0ea5e9" alt="Platform" />
+  <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
+</p>
 
-## Get started
+<p align="center">
+  English ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="docs/V0.8.2.md">Release Notes</a> ·
+  <a href="docs/V0.8.md">Conversation Management</a>
+</p>
 
-Minimizing or closing the window sends AgentRally to the Windows system tray by default. Click **∧** on the taskbar to find the icon. Click the icon or launch the same copy again to restore the window. Right-click the icon and choose **Exit** to quit. You can change both behaviors separately in **Settings → General**.
+<p align="center">
+  <img src="docs/preview-en.png" alt="AgentRally desktop conversation viewer" />
+</p>
 
-1. Extract the entire **AgentRally-win-x64.zip** into a permanent folder on Windows x64. Open **AgentRally.exe** and keep **agent-rally-cli.exe** next to it. The .NET runtime is bundled. AgentRally needs no PATH changes.
-2. In **Assistants**, choose any two or keep all three selected. New profiles start with Codex, Antigravity and Claude Code. Choose the communication language and review recording. By default, assistants follow the interface language and **local plaintext history is on**. The guide preserves existing settings and prompts when important settings change.
-3. In **Connections**, only selected assistants appear. Each can send and receive by default. For one-way use, choose a sender and a different recipient. Check the recipient’s CLI. Sign in to **agy.exe** for Codex to ask Antigravity or **codex.exe** for the reverse direction. Choose a model or follow the CLI default.
-4. In **Permissions**, choose edit and review permissions, then click **Save and continue**.
-5. In **Skills**, choose a sender and install individual skills or all pending skills. **Finish** does not install skills. Copy an installed skill’s example into a new chat in the calling app. Restart that app if the skill is missing. Real requests may consume provider quota.
+---
 
-Two assistants with both roles give two skills. All three give six. Deselecting an assistant leaves its existing skill files, paths, model and permission choices intact. To change your selection later, reopen the guide.
+## Overview
 
-**Finish** or **Skip setup** dismisses the current guide version. **Remind me later**, Escape and closing the window leave setup pending without undoing saved changes. Reopen the guide anytime from **Manage skills → Open setup guide**.
+**AgentRally** bridges your local AI coding assistants — **Codex**, **Antigravity**, and **Claude Code** — so one assistant can consult another directly from your existing chat workflow. No hosted proxy or bundled AI service is required: AgentRally invokes the CLIs already installed and signed in on your machine, enforces your delegation boundaries, and records collaboration turns in a local desktop viewer.
+
+### Key Features
+
+- **Multi-Assistant Collaboration** — Pair any two or all three assistants (up to 6 directions) with managed skill files and per-direction model selection.
+- **Controlled Delegation & Review** — Choose `read-only`, `on-request` (default), or `workspace-write` access, plus optional one-shot independent review (`review-once`). Claude Code can review or, when authorized, create and edit project files.
+- **Desktop App & Skill Manager** — Guided first-launch setup, live CLI/model detection, one-click skill install/reinstall/uninstall, and system tray support.
+- **Local-First History & Privacy** — Local SQLite history grouped by working directory and originating conversation, Markdown export, environment credential filtering, and per-turn `--no-save` opt-out.
+- **Cross-Platform CLI** — Self-contained Windows x64 portable desktop + CLI bundle, with standalone CLI builds for macOS and Linux.
+
+---
+
+## Quick Start
+
+### 1. Extract and Launch
+
+1. Extract the entire **AgentRally-win-x64.zip** into a permanent folder on Windows x64.
+2. Open **AgentRally.exe** and keep **agent-rally-cli.exe** next to it. The .NET runtime is bundled, and no `PATH` changes are required.
+
+### 2. Run the Setup Guide & Install Skills
+
+On first launch, follow the 4-step guide to choose assistants, verify local CLIs and models, set delegation permissions, and install skills. Once ready, manage directions and models directly from the home page:
 
 ![Skill cards and model selection on the home page](docs/setup-en.png)
+
+### 3. Invoke from Any Calling App
+
+Open a new chat in the calling app and run an installed skill (restart the host app if a newly installed skill does not appear immediately; real requests may consume provider quota):
 
 | Calling app | Example | Default skill folder |
 |---|---|---|
@@ -31,83 +68,100 @@ Two assistants with both roles give two skills. All three give six. Deselecting 
 | Claude Code | `/ask-codex Review the README.` | `~/.claude/skills/ask-codex` |
 | Claude Code | `/ask-antigravity Review the tests.` | `~/.claude/skills/ask-antigravity` |
 
-### Enable Claude Code
+---
 
-Select Claude Code in step 1 of the guide or enable sending or receiving in **Settings → Connections**. To consult Claude from Codex, enable Codex as a sender and Claude Code as a recipient, save, then install `ask-claude` under Codex in **Manage skills**. Disabling an assistant leaves skill files in place. Disabled skills in the configured folders can still be uninstalled.
+## Configuration & Guides
+
+### Setup Guide & System Tray
+
+![First launch setup guide](docs/guide-en.png)
+
+1. **Assistants** — Choose any two or keep all three selected (new profiles start with Codex, Antigravity, and Claude Code; upgrades keep your existing choices). Set the AI communication language and whether to record local plaintext history (enabled by default).
+2. **Connections** — Only selected assistants appear. Each can send and receive by default; for one-way use, choose a sender and a different recipient. Sign in to `agy.exe` for Codex to ask Antigravity, or `codex.exe` for the reverse direction. Choose a model or follow the CLI default.
+3. **Permissions** — Choose edit and review permissions, then click **Save and continue**.
+4. **Skills** — Choose a sender and install individual skills or all pending skills. **Finish** does not install skills automatically.
+
+Two assistants with both roles provide 2 skills; all three provide 6. Deselecting an assistant leaves its existing skill files, paths, model, and permission choices intact. Clicking **Finish** or **Skip setup** dismisses the current guide version, while **Remind me later**, `Escape`, or closing the window leaves setup pending without undoing saved changes. Reopen the guide anytime from **Manage skills → Open setup guide**.
+
+> **System tray behavior**: Minimizing or closing the window sends AgentRally to the Windows system tray by default. Click **∧** on the taskbar to find the icon (click to restore, right-click → **Exit** to quit), or launch the same copy again to restore. Change both behaviors separately in **Settings → General**.
+
+### Enabling Claude Code
+
+Select Claude Code in step 1 of the guide or enable sending/receiving in **Settings → Connections**. For example, to consult Claude from Codex, enable Codex as a sender and Claude Code as a recipient, save, then install `ask-claude` under Codex in **Manage skills**. Disabling an assistant leaves skill files in place, and disabled skills in configured folders can still be uninstalled.
 
 ![Select assistant roles](docs/guide-models-en.png)
 
-[Install Claude Code CLI](https://code.claude.com/docs/en/setup) and sign in separately. On Windows, use native `claude.exe`. Discovery uses `auth status` and a prompt-free initialization request. Choices reflect local CLI metadata. Account availability may vary. Use the CLI default or type an ID or alias if discovery fails. Use a version supporting `--safe-mode`.
-
-To delegate development, use **Permissions → Global access → Per task** and **Claude Code → Allow file edits**. Install or update `ask-claude` once in each sending assistant. In Codex, try `$ask-claude Update README.md to document the startup command. Only edit README.md.`
-
-Edits require Claude Code 2.1.314 or later and support for the restricted CLI flags. Reviews remain read-only. The edit tool set allows reading, creating and editing project files. The caller runs authorized tests. Use trusted projects only. File access follows Claude Code policy, which allows exceptions for its own files. Review changes before running project scripts.
+- [Install Claude Code CLI](https://code.claude.com/docs/en/setup) and sign in separately (use native `claude.exe` on Windows, with a version supporting `--safe-mode`).
+- Discovery uses `auth status` and a prompt-free initialization request. Choices reflect local CLI metadata; use the CLI default or type a model ID/alias manually if discovery fails.
+- To delegate edits, set **Permissions → Global access → Per task** and **Claude Code → Allow file edits**, then install or update `ask-claude` once in each sending assistant. Example in Codex: `$ask-claude Update README.md to document the startup command. Only edit README.md.`
+- Edits require Claude Code 2.1.314 or later with restricted CLI flag support. Reviews remain read-only. The edit tool set allows reading, creating, and editing project files; the caller runs authorized tests. Use trusted projects only, and inspect changes before running project scripts.
 
 ![Skills by sender](docs/guide-install-en.png)
 
-### Maintain skills
-
-The Windows portable package registers a stable launcher on the first install. After moving the whole package, open **AgentRally.exe** in the new location. The launcher checks the CLI before forwarding. Keep both executables together.
-
-In **Manage skills**, **Rescan** reads the saved settings, available CLI paths and skill files offline. **Reinstall** regenerates one managed skill, even if current. **Uninstall** removes only that skill after confirmation. Modified or unrelated files are preserved. Uninstall before changing a skill folder. Restart the host if it caches an older skill.
-
-![Manage skills](docs/skills-en.png)
-
-
-## History and privacy
-
-Keep each assistant's skill folder separate. Shared and nested folders are blocked.
-
-To recover damaged settings, choose **Settings → Restore defaults** and confirm. The app backs up the damaged file alongside the replacement. Check the history location and recording preference afterward. Defaults enable local plaintext history. Newer configuration formats are protected.
-
-The viewer reads existing history without creating a database. You can delete a turn stuck in progress. Deleting history leaves running tasks active and prevents a late reply from restoring the record. Keep settings and history outside the projects you share with assistants.
-
-![Conversation viewer](docs/preview-en.png)
-
-The CLI records exchanges even when the viewer is closed. The sidebar groups sessions by working directory and originating conversation. Older sessions without a known origin appear directly under the project. Create folders, drag conversations or folders to organize them, resize the sidebar or switch to list view. Searching expands matching branches. Combine filters for caller, recipient, model and access.
-
-The conversation header has shortcuts for copying the link and refreshing. Right-click a sidebar row or hover over it and select **···** to pin, move, copy a link or ID, open the working directory, export Markdown, rename (F2) or delete (Delete). Removing a folder preserves conversations. Deleting a group removes all its local sessions in that folder, including filtered entries. Project files and provider history are unaffected.
-
-Use `--from` with optional `--source-session UUID` and `--source-title "original title"` for local grouping. The first request supplies a fallback title. AgentRally does not scan provider history. Copied links identify the provider. Opening them depends on the client.
-
-- In **Settings → Storage & privacy**, disable recording or change database folders. By default, `settings.json` and `AgentRally.db` live under `%LOCALAPPDATA%\AgentRally\v1`. Changing databases leaves old records in place. Disabling recording keeps existing entries. Deletion affects the active database and removes the corresponding AgentRally resume history.
-- History includes questions, replies or errors, working directories, targets, requested models, timestamps, status and IDs. Exports are also plaintext. Use `--no-save` to skip a turn or `--save` to opt in for one turn. Skipping takes precedence. Providers may keep their own logs. Antigravity receives the prompt in process arguments. Keep secrets out of prompts.
-- Providers enforce permissions. Use trusted projects, binaries and configuration folders. Child processes inherit the environment. AgentRally filters `CODEX_*`, `OPENAI_*`, `CHATGPT_*`, some variables for other providers and common publishing credentials such as `GITHUB_TOKEN` and `NPM_TOKEN`. Remove other unrelated secrets before launch. Nested delegation is blocked.
-- Redact usernames, paths, models and session IDs before sharing diagnostics. `doctor` prints local paths and installed skills contain the local launcher path. Keep those files, settings backups and your working directory private.
-
-![Appearance settings](docs/settings-en.png)
-
-Choose system, light or dark mode, font and size. General controls language and refresh interval. Collaboration sets the timeout (30 minutes for new profiles). Connections stores a model per provider. A one-off `--model ID` wins. Blank uses the provider default.
-
-The home page, setup steps 2 and 4, and **Connections** run configured or detected CLIs to check versions, sign-in and available models. This may go online without sending a prompt. Successful signed-in results are cached in the window for five minutes. Click **Detect again** after switching accounts or confirming a new path is trusted. You can enter a model ID manually if discovery fails. Model selections on skill cards are saved immediately and apply on the next call without reinstalling.
-
-### Delegated edits and review
+### Delegated Edits & Independent Review
 
 ![Delegation settings](docs/guide-permissions-en.png)
 
-Changes in **Settings → Collaboration** apply across assistants via `settings.json`.
+Update existing skills in **Manage skills** once; subsequent changes in **Settings → Collaboration** apply across all directions via `settings.json`.
 
-| DelegationPermission | Behavior |
+| `DelegationPermission` | Behavior |
 |---|---|
-| `read-only` | Reject edit requests. |
-| `on-request` (default) | Only `--write` requests edits. The caller interprets the user's explicit instruction. AgentRally does not ask again. |
-| `workspace-write` | Permit edits by default. Use `--read-only` for advice. |
+| `read-only` | Reject all edit requests. |
+| `on-request` (default) | Only `--write` requests edits. The caller interprets the user's explicit instruction; AgentRally does not prompt again. |
+| `workspace-write` | Permit edits by default. Pass `--read-only` for advice-only turns. |
 
-From the project folder, try `agent-rally-cli ask antigravity --write --task "Update the installation steps in README.md and check links"`. Start a fresh session when changing access modes.
+From a project folder, try:
 
-- `NestedDelegation` defaults to `disabled`. With `review-once`, pass `--review` on an edit or let the worker request a review. The default reviewer is the sender identified by `--from`. Use `--review --reviewer claude` only when the user selects Claude explicitly. Explicit requests require an available reviewer before editing. AgentRally starts one independent read-only session, sharing the original task and a subset of changed paths when enabled. Review uses additional quota. Results return to the caller. One timeout covers both calls. No automatic retries, rework or rollback.
-- Edits request [Codex workspace-write](https://developers.openai.com/codex/noninteractive/) or [Antigravity accept-edits with terminal sandboxing](https://antigravity.google/docs/sandbox/). Read-only tasks request read-only or plan respectively. Windows without detectable process security environment support blocks Antigravity edits. CLI rules and system support determine actual access. File scope in a prompt is advisory.
-- AgentRally writers sharing a temp folder lock the same Git working tree or non-Git working directory. Other apps can still edit files. `ReturnChangeSummary` defaults to true. It compares size and modification time excluding links and .git. It can include unrelated changes or miss edits with unchanged metadata. Check `changes`, `access` and `review` in JSON. Inspect partial edits on failure.
+```powershell
+agent-rally-cli ask antigravity --write --task "Update the installation steps in README.md and check links"
+```
 
-### AI communication language
+Start a fresh session when switching access modes.
 
-Changes in **Settings → Collaboration** apply on the next turn, including follow-ups. By default, assistants are asked to preserve code, commands, paths, identifiers and quoted logs.
+- **Independent review (`NestedDelegation`)** — Defaults to `disabled`. With `review-once`, pass `--review` on an edit or let the worker request a review. The default reviewer is the sender identified by `--from` (use `--review --reviewer claude` only when explicitly selecting Claude). Explicit requests require an available reviewer before editing. AgentRally starts one independent read-only session sharing the original task and a subset of changed paths when enabled. Review uses additional quota; one timeout covers both calls, with no automatic retries, rework, or rollback.
+- **Provider sandboxing** — Edits request [Codex workspace-write](https://developers.openai.com/codex/noninteractive/) or [Antigravity accept-edits with terminal sandboxing](https://antigravity.google/docs/sandbox/). Read-only tasks request `read-only` or `plan` respectively. Windows without detectable process security environment support blocks Antigravity edits. File scope in a prompt is advisory.
+- **Concurrency & change summary** — AgentRally writers sharing a temp folder lock the same Git working tree or non-Git working directory (other apps can still edit files). `ReturnChangeSummary` defaults to `true` and compares size and modification time (excluding links and `.git`). Inspect `changes`, `access`, and `review` in JSON output, and check partial edits on failure.
 
-In `settings.json`, `CommunicationLanguage` defaults to `ui` (follow interface). Choose `auto` to match the user's question, a preset (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`), or another supported language code. Run `agent-rally-cli language --json` to check the resolved language and `PreserveTechnicalText` preference. Add `--language en` to an `ask` command for a one-turn override. The skill composes the question and AgentRally instructs the recipient how to respond. Results depend on the assistants following instructions. Direct `--task` input and history are never automatically translated.
+### Managing Skills
 
-## CLI and troubleshooting
+![Manage skills](docs/skills-en.png)
 
-Run these PowerShell examples in the extracted folder. The first request explicitly saves history. The last skips recording.
+- **Portable launcher** — The Windows portable package registers a stable launcher on first skill install. After moving the whole folder, open **AgentRally.exe** once in the new location to refresh the launcher. Always keep both executables together.
+- **Rescan / Reinstall / Uninstall** — **Rescan** reads saved settings, CLI paths, and skill files offline. **Reinstall** regenerates a managed skill even if current. **Uninstall** removes only that skill after confirmation while preserving manually modified or unrelated files.
+- **Isolated skill folders** — Keep each assistant's skill folder separate; shared and nested folders are blocked. A legacy Codex path of `~/.agents/skills` redirects to `~/.codex/skills`. Uninstall before changing a skill folder, and restart the host app if it caches an older skill.
+
+### Appearance, Models & Communication Language
+
+![Appearance settings](docs/settings-en.png)
+
+- **Appearance & General** — Choose system, light, or dark mode, font family and size, UI language, and refresh interval. Collaboration timeout defaults to 30 minutes for new profiles.
+- **CLI & model discovery** — The home page, setup guide, and **Connections** run configured or detected CLIs to check versions, sign-in status, and available models (may go online without sending a prompt; signed-in results are cached for 5 minutes). Click **Detect again** after switching accounts or trusting a new path. Model selections on skill cards save immediately and apply on the next call without reinstalling skills. A one-off `--model ID` always wins.
+- **AI communication language** — `CommunicationLanguage` in `settings.json` defaults to `ui` (follow interface). Choose `auto` to match the user's question, a preset (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`), or another supported language code. By default, assistants are instructed to preserve code, commands, paths, identifiers, and quoted logs (`PreserveTechnicalText`). Run `agent-rally-cli language --json` to inspect the resolved settings, or pass `--language en` for a one-turn override. Direct `--task` input and saved history are never auto-translated.
+
+---
+
+## History, Privacy & Security
+
+### Conversation Viewer
+
+- The CLI writes exchanges even when the desktop viewer is closed; opening the viewer reads existing history without creating a database.
+- Sessions are grouped by working directory and originating conversation (older sessions without a known origin appear directly under the project). Create folders, drag conversations or folders to organize, resize the sidebar, switch to list view, or combine search with caller/recipient/model/access filters.
+- Right-click any sidebar row or click **···** on hover to pin, move, copy link or ID, open the working directory, export Markdown, rename (`F2`), or delete (`Delete`). Removing a folder keeps its conversations; deleting a group removes all local sessions in that group (including filtered entries). Deleting a turn stuck in progress leaves running tasks active and prevents a late reply from restoring the record. Neither project files nor provider history are affected.
+- Pass `--from` with optional `--source-session UUID` and `--source-title "original title"` for local grouping. AgentRally never scans provider chat databases.
+
+### Storage & Privacy
+
+- **Location** — By default, `settings.json` and `AgentRally.db` live under `%LOCALAPPDATA%\AgentRally\v1`. Keep settings and history outside projects shared with assistants.
+- **Recording controls** — Disable recording or change database folders in **Settings → Storage & privacy**. Changing folders leaves old records in place; disabling recording keeps existing entries. Use `--no-save` to skip a turn or `--save` to opt in for one turn (`--no-save` takes precedence).
+- **Plaintext notice** — Local history and Markdown exports are plaintext (questions, replies/errors, working directories, targets, requested models, timestamps, status, and IDs). Providers may keep their own logs, and Antigravity receives prompts via process arguments — **keep secrets out of prompts**.
+- **Environment filtering** — Child processes inherit the environment, while AgentRally filters `CODEX_*`, `OPENAI_*`, `CHATGPT_*`, select variables for other providers, and common publishing tokens such as `GITHUB_TOKEN` and `NPM_TOKEN`. Remove other unrelated secrets before launch. Nested delegation is blocked by default.
+- **Redacting diagnostics** — Redact usernames, paths, models, and session IDs before sharing diagnostics. `doctor` prints local paths, and installed skills contain the local launcher path.
+
+---
+
+## CLI Usage & Troubleshooting
+
+Run these PowerShell examples in the extracted folder (the first turn explicitly saves history; the last skips recording):
 
 ```powershell
 .\agent-rally-cli.exe doctor
@@ -119,13 +173,21 @@ if ($LASTEXITCODE -eq 0 -and $first.saved) {
 .\agent-rally-cli.exe ask antigravity --read-only --task "Check README.md" --no-save
 ```
 
-- `--task -` accepts UTF-8 stdin for multiline prompts. The current directory is the default for `--cwd`. With `--json`, read `turn_id`, `session_id`, `answer` and `saved` from stdout on success. Notices and errors go to stderr. Resume requires a successfully saved session ID, the same sender, target, access and directory.
-- **Missing CLI** — run `doctor` in the calling app's terminal and verify sign-in separately. Absolute paths in `AGENT_RALLY_CODEX`, `AGENT_RALLY_AGY` and `AGENT_RALLY_CLAUDE` override saved paths, then automatic discovery applies. Select a native exe if only a .cmd wrapper is visible.
-- **Empty viewer** — verify the request used AgentRally, saving was enabled and both processes share the same `AGENT_RALLY_HOME` (absolute configuration root) and database folder. Restart after environment changes. Set `AGENT_RALLY_LANG` to `zh` or `en` to override the interface language.
+- `--task -` reads UTF-8 stdin for multiline prompts; `--cwd` defaults to the current directory.
+- With `--json`, read `turn_id`, `session_id`, `answer`, and `saved` from stdout; notices and errors go to stderr.
+- `--resume` requires a previously saved session ID with the same sender, target, access mode, and working directory.
 
-## Build from source
+### Troubleshooting
 
-Use Windows, the .NET 8 SDK and PowerShell 7. Tests use temporary folders and mock providers. On Linux or macOS, build the Cli project separately.
+- **Missing CLI** — Run `doctor` in the calling app's terminal and verify sign-in separately. Absolute paths in `AGENT_RALLY_CODEX`, `AGENT_RALLY_AGY`, and `AGENT_RALLY_CLAUDE` override saved paths before automatic discovery. Select a native `.exe` if only a `.cmd` wrapper is visible.
+- **Empty viewer** — Verify the request went through AgentRally, saving was enabled, and both processes share the same `AGENT_RALLY_HOME` (absolute configuration root) and database folder. Restart after environment changes. Set `AGENT_RALLY_LANG` to `zh` or `en` to override the UI language.
+- **Damaged settings** — Open **Settings → Restore defaults** and confirm. AgentRally backs up the damaged file alongside the replacement while preserving history and installed skills (newer config formats are protected).
+
+---
+
+## Build from Source
+
+Requires Windows, the **.NET 8 SDK**, and **PowerShell 7** (tests use temporary directories and mock providers). On Linux or macOS, build the `Cli` project separately.
 
 ```powershell
 dotnet build AgentRally.sln -c Release
@@ -135,8 +197,11 @@ dotnet run --project Smoke -c Release -- .\Cli\bin\Release\net8.0\agent-rally-cl
 ./publish.ps1
 ```
 
-The default build updates the portable folder in `dist/AgentRally-win-x64`, the ZIP and its checksum. Use `./publish.ps1 -ZipOnly` to skip the portable folder. Open the upgraded desktop app once to refresh an existing skill launcher.
+- `./publish.ps1` updates the portable folder in `dist/AgentRally-win-x64`, the ZIP archive, and its `.sha256` checksum (use `./publish.ps1 -ZipOnly` to skip the portable folder).
+- GitHub Actions runs CLI tests on Windows, macOS, and Linux, and verifies the Windows bundle. Verify downloads with `Get-FileHash ./dist/AgentRally-win-x64.zip -Algorithm SHA256`.
 
-GitHub Actions runs CLI tests on three operating systems and verifies the Windows bundle. Compare `Get-FileHash ./dist/AgentRally-win-x64.zip -Algorithm SHA256` with the adjacent .sha256 file. The workflow uploads build artifacts only.
+---
 
-Independent project. AI services are not bundled. No project license has been selected. [Third-party notices](notices/README.md) apply to dependencies only.
+## Notices
+
+Independent project. AI services are not bundled. No project license has been selected yet. [Third-party notices](notices/README.md) apply to dependencies only.
