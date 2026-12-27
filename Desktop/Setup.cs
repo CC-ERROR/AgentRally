@@ -225,8 +225,10 @@ public partial class MainWindow
         if (!hosts.Contains(activeHost)) activeHost = hosts[0];
         if (grouped)
         {
-            var tabs = new WrapPanel { Margin = new(0, 8, 0, 12) };
-            tabs.Children.Add(Caption(L("发起方   ", "Send from   "), 13, "Muted"));
+            var tabs = new WrapPanel { Margin = new(0, 8, 0, 4) };
+            var senderLabel = Caption(L("发起方", "Send from"), 13, "Muted");
+            senderLabel.Margin = new(0, 0, 12, 8);
+            tabs.Children.Add(senderLabel);
             foreach (var host in hosts)
             {
                 var tab = ActionButton(Assistants.Display(host), () =>
@@ -235,6 +237,8 @@ public partial class MainWindow
                     if (Options.Visibility == Visibility.Visible) RenderSection(); else Draw(null);
                 });
                 tab.Name = "Tab_" + host;
+                tab.Margin = new(0, 0, 8, 8);
+                tab.Content = AssistantLabel(host, Assistants.Display(host), 13, host == activeHost ? "Link" : "Ink", false, 15);
                 if (host == activeHost) { tab.Background = Paint("Selected"); tab.Foreground = Paint("Link"); }
                 tabs.Children.Add(tab);
             }
@@ -267,7 +271,7 @@ public partial class MainWindow
             }, 12, ready ? "Link" : state == InstallState.Conflict ? "Warning" : "Muted");
             DockPanel.SetDock(mark, Dock.Right);
             row.Children.Add(mark);
-            row.Children.Add(Caption(skill.Host + "  →  " + TargetName(skill), 15, "Ink", true));
+            row.Children.Add(RouteLabel(skill.Source, skill.Host, skill.Target, TargetName(skill)));
             card.Children.Add(row);
             var name = CopyLine(skill.Name, false);
             var tag = Caption(L("技能  ", "Skill  "), 13, "Muted");

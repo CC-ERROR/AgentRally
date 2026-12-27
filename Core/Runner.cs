@@ -99,7 +99,8 @@ public static class Runner
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false),
-            StandardOutputEncoding = Encoding.UTF8
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
         };
         foreach (var key in info.Environment.Keys.ToArray())
             if (PrivateVariables.Contains(key) ||
@@ -160,13 +161,13 @@ public static class Runner
         try
         {
             var stdout = p.StandardOutput.ReadToEndAsync(cancel);
-            var stderr = p.StandardError.BaseStream.CopyToAsync(Stream.Null, cancel);
+            var stderr = ReadBoundedAsync(p.StandardError, 32 * 1024, cancel);
             if (adapter.SupportsStdin) await p.StandardInput.WriteAsync(Prompt(t, settings).AsMemory(), cancel);
             p.StandardInput.Close();
             await p.WaitForExitAsync(cancel);
-            await stderr;
+            var errText = await stderr;
             var output = await stdout;
-            if (p.ExitCode != 0) throw new IOException($"CLI exited with code {p.ExitCode}. Check sign-in, model and permissions.");
+            if (p.ExitCode != 0) throw adapter.CreateError(p.ExitCode, output, errText);
             var (id, answer) = adapter.Parse(output);
             if (t.Session.Length > 0 && t.Session != id) throw new InvalidDataException("Unexpected session ID.");
             return t with { Session = id, Answer = answer, ActualModel = adapter.ReportedModel(output), State = "已完成" };
@@ -175,5 +176,19 @@ public static class Runner
         {
             if (!p.HasExited) { p.Kill(true); await p.WaitForExitAsync(); }
         }
+    }
+
+    static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken cancel)
+    {
+        var buffer = new char[4096];
+        var sb = new StringBuilder();
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(), cancel)) > 0)
+        {
+            sb.Append(buffer, 0, read);
+            if (sb.Length > maxChars)
+                sb.Remove(0, sb.Length - maxChars);
+        }
+        return sb.ToString();
     }
 }

@@ -41,6 +41,12 @@ public abstract class Assistant(string id, string name, string command, string s
     public virtual bool ValidSession(string id) => Guid.TryParseExact(id, "D", out _) && id.Length == 36;
     public abstract void Configure(ProcessStartInfo info, Turn turn, string prompt, Preferences settings, bool review);
     public abstract (string Id, string Answer) Parse(string output);
+    public virtual string? ExtractError(string stdout, string stderr) => Replies.ExtractStderrError(stderr);
+    public CliException CreateError(int exitCode, string stdout, string stderr)
+    {
+        var message = Replies.FormatError(Name, exitCode, ExtractError(stdout, stderr), out var code);
+        return new CliException(code, message);
+    }
     protected static void Add(ProcessStartInfo info, params string[] args)
     {
         foreach (var arg in args) info.ArgumentList.Add(arg);
@@ -59,6 +65,7 @@ sealed class Codex() : Assistant("codex", "Codex", "codex", ".codex/skills", "ht
     public override DiscoveryProtocol Discovery => DiscoveryProtocol.CodexAppServer;
     public override IEnumerable<string> ExtraFolders() => OperatingSystem.IsWindows() ? Runner.StoreCodexFolders() : [];
     public override (string Id, string Answer) Parse(string output) => Replies.Codex(output);
+    public override string? ExtractError(string stdout, string stderr) => Replies.ExtractCodexError(stdout, stderr);
     public override void Configure(ProcessStartInfo info, Turn t, string prompt, Preferences settings, bool review)
     {
         Add(info, "exec", "--json", "--skip-git-repo-check", "-s", t.Write ? "workspace-write" : "read-only", "-C", t.Folder);
@@ -76,6 +83,7 @@ sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy", ".ge
     public override bool SupportsStdin => false;
     public override IEnumerable<string> ExtraFolders() => [Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin")];
     public override (string Id, string Answer) Parse(string output) => Replies.Antigravity(output);
+    public override string? ExtractError(string stdout, string stderr) => Replies.ExtractAntigravityError(stdout, stderr);
     public override void Configure(ProcessStartInfo info, Turn t, string prompt, Preferences settings, bool review)
     {
         if (t.Write && !CanEdit) throw new InvalidOperationException("Windows sandbox support unavailable. Use --read-only for Antigravity.");
@@ -137,6 +145,7 @@ public sealed class ClaudeCode() : Assistant("claude", "Claude Code", "claude", 
     }
     public override IEnumerable<string> ExtraFolders() => [Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin")];
     public override (string Id, string Answer) Parse(string output) => Replies.Claude(output);
+    public override string? ExtractError(string stdout, string stderr) => Replies.ExtractClaudeError(stdout, stderr);
     public static void Restrict(ProcessStartInfo info)
     {
         Add(info, "--safe-mode", "--permission-mode", "plan", "--tools", "Read,Glob,Grep", "--disallowedTools", "mcp__*",

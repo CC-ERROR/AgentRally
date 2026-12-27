@@ -138,8 +138,9 @@
    </Border>
    <DockPanel Grid.Column="1">
     <Border DockPanel.Dock="Bottom" Padding="24,14" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
-     <DockPanel><ui:Button Appearance="Primary" x:Name="SaveButton" Foreground="White" Background="{DynamicResource Accent}" DockPanel.Dock="Right" Click="SaveSettings"  Padding="20,8"/>
-      <ui:Button Appearance="Transparent" BorderThickness="0" x:Name="CancelButton" DockPanel.Dock="Right" Click="CancelSettings" Margin="0,0,10,0"/>
+     <DockPanel><ui:Button Appearance="Primary" x:Name="SaveButton" Foreground="White" Background="{DynamicResource Accent}" DockPanel.Dock="Right" Click="SaveSettings" MinWidth="88" Height="36" Padding="12,0"/>
+      <ui:Button Appearance="Secondary" x:Name="CancelButton" DockPanel.Dock="Right" Click="CancelSettings" MinWidth="88" Height="36" Padding="12,0" Margin="0,0,12,0"/>
+      <TextBlock x:Name="SavedText" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{DynamicResource Success}" Margin="0,0,12,0"/>
       <ui:Button Appearance="Transparent" BorderThickness="0" x:Name="ResetButton" DockPanel.Dock="Left" Click="ResetSettings" Foreground="{DynamicResource Muted}"/>
       <TextBlock x:Name="ErrorText" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource Warning}" Margin="8,0"/>
      </DockPanel>

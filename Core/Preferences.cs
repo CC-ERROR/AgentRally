@@ -30,7 +30,7 @@ public sealed record Preferences
     public string Font { get; init; } = "";
     public int TextSize { get; init; } = 15;
     public int RefreshSeconds { get; init; } = 3;
-    public bool MinimizeToTray { get; init; } = true;
+    public bool MinimizeToTray { get; init; } = false;
     public bool CloseToTray { get; init; } = true;
     public bool AutoSave { get; init; } = true;
     public string Storage { get; init; } = "";

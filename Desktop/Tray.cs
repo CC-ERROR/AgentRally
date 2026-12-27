@@ -1,10 +1,20 @@
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
 using Forms = System.Windows.Forms;
 
 namespace Desktop;
 
 public partial class MainWindow
 {
+    const int SwRestore = 9;
+
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr hWnd);
+
     WindowState restoreState = WindowState.Normal;
 
     internal void EnableTray()
@@ -53,7 +63,6 @@ public partial class MainWindow
 
     internal void RestoreWindow()
     {
-        if (WindowState == WindowState.Minimized) WindowState = restoreState;
         if (!IsVisible)
         {
             Show();
@@ -63,6 +72,17 @@ public partial class MainWindow
                 Reload(false);
             }
         }
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (WindowState == WindowState.Minimized)
+        {
+            if (hwnd != IntPtr.Zero && restoreState == WindowState.Normal) ShowWindow(hwnd, SwRestore);
+            WindowState = restoreState;
+        }
+        if (hwnd != IntPtr.Zero) SetForegroundWindow(hwnd);
+        bool wasTopmost = Topmost;
+        Topmost = true;
+        Topmost = wasTopmost;
         Activate();
+        Focus();
     }
 }

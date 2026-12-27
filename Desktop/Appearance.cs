@@ -53,6 +53,7 @@ public partial class MainWindow
         Set("Accent", "#1A62C8", "#2866BC");
         Set("Link", "#175AB9", "#8FBDFE");
         Set("Warning", "#A33419", "#FFAA92");
+        Set("Success", "#14783D", "#75D79A");
         Chrome.ApplicationTheme = theme;
         Chrome.ButtonsForeground = Paint("Ink");
         FontFamily = draft.Font.Length > 0 && Installed.Value.Contains(draft.Font)

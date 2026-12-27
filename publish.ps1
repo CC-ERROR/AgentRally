@@ -72,8 +72,9 @@ try {
         Assert-PlainPath $portable
         Assert-PlainPath "$portable/notices"
         New-Item -ItemType Directory -Path "$portable/notices" -Force | Out-Null
+        $bundlePrefix = $bundle.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
         foreach ($file in Get-ChildItem -LiteralPath $bundle -File -Recurse) {
-            $relative = [IO.Path]::GetRelativePath($bundle, $file.FullName)
+            $relative = $file.FullName.Substring($bundlePrefix.Length)
             $outputs[(Join-Path $portable $relative)] = $file.FullName
         }
     }

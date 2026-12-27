@@ -15,7 +15,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames.MaxBy(f => f.PixelWidth)!;
     readonly WorkspaceViewModel vm;
     Preferences current => vm.Saved;
-    Preferences draft { get => vm.Draft; set => vm.Draft = value; }
+    Preferences draft
+    {
+        get => vm.Draft;
+        set
+        {
+            vm.Draft = value;
+            ClearSavedFeedback();
+        }
+    }
     IReadOnlyList<Turn> turns => vm.Turns;
     Turn? activeSession;
     bool buildingTree;
@@ -34,6 +42,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         vm = model;
         InitializeComponent();
+        savedTimer.Tick += (_, _) => ClearSavedFeedback();
         RowMenu.Closed += RowMenuClosed;
         VersionLabel.Text = "AgentRally    " + App.ReleaseVersion.ToString(3);
         Icon = AppIcon;
@@ -48,6 +57,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             CancelProbes();
             timer.Stop();
+            savedTimer.Stop();
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemChanged;
         };
         timer.Tick += (_, _) => Reload(false);

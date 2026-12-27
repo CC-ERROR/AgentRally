@@ -1,6 +1,6 @@
 namespace AgentRally.Core;
 
-public sealed record Delegation(Turn Turn, string[] Changes, string? Review, string? Error)
+public sealed record Delegation(Turn Turn, string[] Changes, string? Review, string? Error, string? ErrorCode = null)
 {
     public static bool ResolveWrite(Preferences settings, bool write, bool readOnly, bool review)
     {
@@ -32,6 +32,7 @@ public sealed record Delegation(Turn Turn, string[] Changes, string? Review, str
         var zh = settings.InterfaceLanguage() == "zh-CN";
         string? reviewState = null;
         string? error = null;
+        string? errorCode = null;
         string[] changes = [];
         WorkspaceChanges? workspace = null;
         string Failure(Exception ex) => ex is OperationCanceledException ? "Cancelled or timed out" : ex.Message;
@@ -76,6 +77,13 @@ public sealed record Delegation(Turn Turn, string[] Changes, string? Review, str
         }
         catch (Exception ex)
         {
+            errorCode = ex switch
+            {
+                CliException cli => cli.Code,
+                OperationCanceledException => "timeout",
+                _ when ex.Data["error_code"] is string code => code,
+                _ => null
+            };
             error = (reviewState switch {
                 "unavailable" => "Edit returned, review skipped. Do not repeat the edit. ",
                 "failed" => "Edit returned, review failed. Do not repeat the edit. ",
@@ -107,6 +115,6 @@ public sealed record Delegation(Turn Turn, string[] Changes, string? Review, str
                 }
             }
         }
-        return new(turn with { ReviewState = reviewState ?? "" }, changes, reviewState, error);
+        return new(turn with { ReviewState = reviewState ?? "" }, changes, reviewState, error, errorCode);
     }
 }

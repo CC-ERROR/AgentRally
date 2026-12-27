@@ -164,7 +164,7 @@ try
     {
         Console.Error.WriteLine(json ? JsonSerializer.Serialize(new
         {
-            error = result.Error, turn_id = turn.Key, answer = turn.Answer, changes = result.Changes, review = result.Review, reviewer = turn.Reviewer, source = turn.Source, saved = save
+            error = result.Error, error_code = result.ErrorCode, turn_id = turn.Key, answer = turn.Answer, changes = result.Changes, review = result.Review, reviewer = turn.Reviewer, source = turn.Source, saved = save
         }) : turn.Answer);
         return 1;
     }

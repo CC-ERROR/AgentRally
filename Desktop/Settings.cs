@@ -14,6 +14,14 @@ namespace Desktop;
 public partial class MainWindow
 {
     int section;
+    readonly System.Windows.Threading.DispatcherTimer savedTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+
+    void ClearSavedFeedback()
+    {
+        savedTimer.Stop();
+        SavedText.Text = "";
+    }
+
     void OpenSettings(object sender, RoutedEventArgs e) => ShowOptions(0);
     void ShowOptions(int index)
     {
@@ -81,6 +89,7 @@ public partial class MainWindow
 
     void SaveSettings(object sender, RoutedEventArgs e)
     {
+        ClearSavedFeedback();
         try
         {
             if (InGuide && !SaveButton.IsEnabled) return;
@@ -115,11 +124,20 @@ public partial class MainWindow
                 }
                 else History.ReadExisting(directory);
             }
+            var languageChanged = current.InterfaceLanguage() != draft.InterfaceLanguage();
             vm.Save();
             priorRoles.Clear();
             if (InGuide) { ShowOptions(section + 1); return; }
-            LeaveOptions();
-            Status.Text = L("设置已保存", "Settings saved");
+            if (languageChanged)
+            {
+                var offset = SettingsScroll.VerticalOffset;
+                RenderSection();
+                SettingsScroll.ScrollToVerticalOffset(offset);
+            }
+            else ApplyAppearance();
+            ErrorText.Text = "";
+            SavedText.Text = L("✓ 已保存", "✓ Saved");
+            savedTimer.Start();
         }
         catch (Exception ex) { ErrorText.Text = ex.Message; }
     }
@@ -144,6 +162,7 @@ public partial class MainWindow
 
     void RenderSection()
     {
+        ClearSavedFeedback();
         CancelProbes();
         ApplyAppearance();
         Back.Text = L("返回对话", "Back to sessions");
@@ -494,12 +513,22 @@ public partial class MainWindow
         {
             var id = a.Id;
             var config = draft.For(id);
+            bool active = config.HostEnabled || config.TargetEnabled;
             var box = new StackPanel();
-            box.Children.Add(Caption(a.Name, 15, "Ink", true));
+            var header = new DockPanel();
+            if (!active)
+            {
+                var badge = Caption(L("未启用", "Disabled"), 11, "Muted");
+                badge.VerticalAlignment = VerticalAlignment.Center;
+                DockPanel.SetDock(badge, Dock.Right);
+                header.Children.Add(badge);
+            }
+            header.Children.Add(AssistantLabel(id, a.Name, 15, active ? "Ink" : "Muted", true, 18));
+            box.Children.Add(header);
             void Role(string name, string text, bool enabled, bool available, Action<bool> change)
             {
                 var check = new CheckBox { Name = name + id, Content = text, IsChecked = enabled,
-                    IsEnabled = available, Foreground = Paint("Ink"), Margin = new(0, 6, 0, 0) };
+                    IsEnabled = available, Foreground = Paint(active ? "Ink" : "Muted"), Margin = new(0, 6, 0, 0) };
                 check.Click += (_, _) => { change(check.IsChecked == true); RenderSection(); };
                 box.Children.Add(check);
             }
@@ -508,6 +537,7 @@ public partial class MainWindow
             Role("Target_", L("接收任务", "Receive tasks"), config.TargetEnabled, a.Callable && (!InGuide || config.HostEnabled),
                 b => draft = draft.Update(id, draft.For(id) with { TargetEnabled = b }));
             roles.Children.Add(new Border { Child = box, Background = Paint("Field"), CornerRadius = new(7),
+                Opacity = active ? 1.0 : 0.58,
                 Margin = new(0, 0, 6, 0), Padding = new(12, 10, 8, 12) });
         }
         if (!SkillSetup.Directions(draft).Any())
@@ -517,7 +547,7 @@ public partial class MainWindow
         }
         foreach (var assistant in Assistants.All.Where(a => a.Callable && draft.For(a.Id).TargetEnabled))
         {
-            var heading = Caption(assistant.Name, 16, "Ink", true);
+            var heading = AssistantLabel(assistant.Id, assistant.Name, 16, "Ink", true, 20);
             heading.Margin = new(0, 15, 0, 0);
             Form.Children.Add(heading);
             ToolField(assistant);
@@ -538,11 +568,11 @@ public partial class MainWindow
         var minimize = new Ui.ToggleSwitch { Name = "MinimizeToTray", IsChecked = draft.MinimizeToTray };
         minimize.Click += (_, _) => draft = draft with { MinimizeToTray = minimize.IsChecked == true };
         Row(L("最小化到系统托盘", "Minimize to system tray"),
-            L("关闭此项后，最小化时保留任务栏按钮。", "Turn off to keep the taskbar button when minimized."), minimize);
+            L("开启后，点击任务栏图标最小化也会隐藏任务栏按钮。关闭则保留按钮。", "When on, minimizing hides the taskbar button, even if you minimize from the taskbar. Turn off to keep it visible."), minimize);
         var close = new Ui.ToggleSwitch { Name = "CloseToTray", IsChecked = draft.CloseToTray };
         close.Click += (_, _) => draft = draft with { CloseToTray = close.IsChecked == true };
         Row(L("关闭窗口时最小化到托盘", "Close to system tray"),
-            L("单击托盘图标恢复窗口。右键选择「退出」可彻底关闭。", "Click the tray icon to restore. Right-click and choose Exit to quit."), close);
+            L("开启后，点击 × 隐藏到托盘。单击托盘图标恢复窗口，右键选择「退出」可彻底关闭。", "When on, clicking × hides the window in the tray. Click the tray icon to restore or right-click and choose Exit to quit."), close);
     }
 }
 

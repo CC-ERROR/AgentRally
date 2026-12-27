@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <Resource Include="app.ico" />
+    <Resource Include="icons\antigravity.png" />
     <AssemblyMetadata Include="PublishedCliHash" Value="$(PublishedCliHash)" Condition="'$(PublishedCliHash)' != ''" />
   </ItemGroup>
 

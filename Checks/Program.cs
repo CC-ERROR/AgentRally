@@ -93,6 +93,20 @@ class Program
                 Reject(() => Replies.Claude(success.Replace("OK", ""))) && Reject(() => Replies.Claude(success.Replace(id, "invalid"))), "Claude result validation");
             Check(Reject(() => Replies.Claude(success.Insert(1, "\"permission_denials\":[{}],"))) &&
                 Replies.Claude(success.Insert(1, "\"permission_denials\":[],")) == (id, "OK"), "denied Claude tools override reported success");
+            var codexQuota = Assistants.Get("codex").CreateError(1, first + "\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"You've hit your usage limit\"}}", "");
+            Check(codexQuota.Code == "quota" && codexQuota.Message.Contains("usage limit"), "Codex turn.failed quota extraction");
+            var codexStderr = Assistants.Get("codex").CreateError(1, "", "\x1b[31mError: 401 Unauthorized Bearer secret-token-1234567890\x1b[0m\n   at Foo.Bar()");
+            Check(codexStderr.Code == "auth" && codexStderr.Message.Contains("401 Unauthorized") &&
+                codexStderr.Message.Contains("[REDACTED]") && !codexStderr.Message.Contains("secret-token-1234567890") &&
+                !codexStderr.Message.Contains("\x1b"), "stderr extraction, ANSI stripping and token redaction");
+            var claudeMaxTurns = Assistants.Get("claude").CreateError(1, """{"type":"result","subtype":"error_max_turns","is_error":true,"result":null}""", "");
+            Check(claudeMaxTurns.Code == "max_turns" && claudeMaxTurns.Message.Contains("error_max_turns"), "Claude error_max_turns extraction");
+            var agyErr = Assistants.Get("antigravity").CreateError(1, """{"status":"ERROR","error":{"message":"Quota exceeded (429) key sk-testsecret1234567890"}}""", "");
+            Check(agyErr.Code == "quota" && agyErr.Message.Contains("Quota exceeded") && !agyErr.Message.Contains("sk-testsecret"), "Antigravity JSON error extraction and key redaction");
+            var emptyErr = Assistants.Get("codex").CreateError(1, "", "");
+            Check(emptyErr.Code == "cli_error" && emptyErr.Message.Contains("exit") && emptyErr.Message.Contains("1"), "empty output fallback error");
+            var longSanitized = Replies.SanitizeError(new string('x', 500));
+            Check(longSanitized.Length == 401 && longSanitized.EndsWith("…"), "error truncation");
             var enabled = pref.Update("claude", new() { HostEnabled = true, TargetEnabled = true });
             var routes = SkillSetup.For(enabled, root.FullName, Environment.ProcessPath!);
             Check(routes.Length == 6 && routes.All(r => r.Source != r.Target && r.Render().Contains("ask " + r.Target + " --from " + r.Source)
@@ -405,7 +419,9 @@ class Program
                 if (n == 1)
                 {
                     Check(form.Children.OfType<Wpf.Ui.Controls.Card>().Count() == 2, "skill cards grouped by caller");
-                    Click(form.Children.OfType<WrapPanel>().SelectMany(p => p.Children.OfType<Button>()).Single(b => b.Name == "Tab_antigravity"));
+                    var tabs = form.Children.OfType<WrapPanel>().SelectMany(p => p.Children.OfType<Button>()).Where(b => b.Name.StartsWith("Tab_")).ToArray();
+                    Check(tabs.All(b => b.Margin.Right == 8 && b.Margin.Bottom > 0), "sender tab spacing");
+                    Click(tabs.Single(b => b.Name == "Tab_antigravity"));
                     Check(form.Children.OfType<Wpf.Ui.Controls.Card>().Count() == 2, "switch caller tab");
                 }
                 if (n == 4)
@@ -487,14 +503,30 @@ class Program
                     Click((Button)actions.Children[1]);
                     Check(menu.Items.Count == 3 && modelBox.Text == pref.Model("codex"), "failed query retains manual model");
                     modelBox.Text = "new-default";
+                    var settingsScroll = (ScrollViewer)win.FindName("SettingsScroll");
+                    settingsScroll.ScrollToBottom();
+                    Flush();
+                    var offset = settingsScroll.VerticalOffset;
                     Press("SaveButton");
+                    Flush();
+                    Check(options.IsVisible && settingsScroll.VerticalOffset == offset && modelBox.IsVisible, "save keeps settings page and scroll position");
+                    var savedText = (TextBlock)win.FindName("SavedText");
+                    Check(savedText.Text == (english ? "✓ Saved" : "✓ 已保存") && ((TextBlock)win.FindName("ErrorText")).Text == "", "saved feedback replaces error");
+                    var save = (Button)win.FindName("SaveButton");
+                    var cancel = (Button)win.FindName("CancelButton");
+                    Check(save.RenderSize == cancel.RenderSize && save.ActualHeight == 36, "matching settings buttons");
+                    modelBox.Text = "discard-me";
+                    Check(savedText.Text == "", "editing clears saved feedback");
+                    Press("CancelButton");
+                    Check(!options.IsVisible && mock.Draft.Model("codex") == "new-default", "cancel restores latest save");
                     Check(Preferences.Load(out _).Model("codex") == "new-default", "model change saved by viewer");
                     Press("PreferencesButton");
                 }
             }
             Press("ResetButton");
             Press("SaveButton");
-            Check(Same(Preferences.Load(out _), acknowledged) && options.Visibility == Visibility.Collapsed, "reset preserves guide acknowledgement");
+            Check(Same(Preferences.Load(out _), acknowledged) && options.IsVisible, "reset preserves guide acknowledgement");
+            Press("CancelButton");
             using (var db = new History())
             {
                 db.UpdateSession(t, "My notes", true);
@@ -731,19 +763,35 @@ class Program
             win.EnableTray();
             win.WindowState = WindowState.Minimized;
             Flush();
-            Check(!win.IsVisible, "minimize hides window in tray by default");
+            Check(win.IsVisible && win.WindowState == WindowState.Minimized, "minimize keeps window in taskbar by default");
             win.RestoreWindow();
             Flush();
-            Check(win.IsVisible && win.WindowState == WindowState.Normal, "restore from tray");
+            Check(win.IsVisible && win.WindowState == WindowState.Normal, "restore from minimized");
             win.Close();
             Flush();
             Check(!win.IsVisible && win.IsLoaded, "close keeps window alive in tray");
             win.RestoreWindow();
+            Flush();
+            Check(win.IsVisible && win.WindowState == WindowState.Normal, "restore from tray");
             Press("PreferencesButton");
             Click((Button)((StackPanel)win.FindName("Sections")).Children[3]);
             var trayOptions = form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>()
                 .SelectMany(p => p.Children.OfType<Wpf.Ui.Controls.ToggleSwitch>()).ToArray();
-            Check(trayOptions.Length == 2 && trayOptions.All(x => x.IsChecked == true), "both tray preferences enabled");
+            Check(trayOptions.Length == 2 && trayOptions[0].IsChecked == false && trayOptions[1].IsChecked == true, "close-to-tray enabled and minimize-to-tray disabled by default");
+            trayOptions[0].IsChecked = true;
+            trayOptions[0].RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Press("SaveButton");
+            Check(Preferences.Load(out _) is { MinimizeToTray: true, CloseToTray: true }, "minimize-to-tray opt-in saved");
+            win.WindowState = WindowState.Minimized;
+            Flush();
+            Check(!win.IsVisible, "minimize hides window in tray when enabled");
+            win.RestoreWindow();
+            Flush();
+            Check(win.IsVisible && win.WindowState == WindowState.Normal, "restore from minimize-to-tray");
+            Press("PreferencesButton");
+            Click((Button)((StackPanel)win.FindName("Sections")).Children[3]);
+            trayOptions = form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>()
+                .SelectMany(p => p.Children.OfType<Wpf.Ui.Controls.ToggleSwitch>()).ToArray();
             foreach (var toggle in trayOptions)
             {
                 toggle.IsChecked = false;

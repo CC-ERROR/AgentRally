@@ -118,7 +118,7 @@ public partial class MainWindow
         {
             var check = new CheckBox
             {
-                Name = "Choose_" + a.Id, Content = a.Name, IsChecked = draft.Selected(a.Id),
+                Name = "Choose_" + a.Id, Content = AssistantLabel(a.Id, a.Name, 15, "Ink", true, 18), IsChecked = draft.Selected(a.Id),
                 Foreground = Paint("Ink"), FontSize = 15, FontWeight = FontWeights.SemiBold,
                 Padding = new(6, 12, 0, 12), HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalContentAlignment = VerticalAlignment.Center
