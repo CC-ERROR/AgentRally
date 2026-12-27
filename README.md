@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.8.3-2563eb" alt="Version 0.8.3" />
+  <img src="https://img.shields.io/badge/version-0.8.4-2563eb" alt="Version 0.8.4" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Cross--Platform%20CLI-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
 </p>
@@ -19,7 +19,7 @@
   English ·
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="https://github.com/CC-ERROR/AgentRally/releases/latest"><strong>Download for Windows x64</strong></a> ·
-  <a href="docs/V0.8.3.md">Release Notes</a> ·
+  <a href="docs/V0.8.4.md">Release Notes</a> ·
   <a href="docs/V0.8.md">Conversation Management</a>
 </p>
 
@@ -47,7 +47,7 @@
 
 ### 1. Extract and Launch
 
-1. Extract the entire **AgentRally-win-x64.zip** into a permanent folder on Windows x64.
+1. Extract the entire [**AgentRally-win-x64.zip**](https://github.com/CC-ERROR/AgentRally/releases/latest/download/AgentRally-win-x64.zip) into a permanent folder on Windows x64.
 2. Open **AgentRally.exe** and keep **agent-rally-cli.exe** next to it. The .NET runtime is bundled, and no `PATH` changes are required.
 
 ### 2. Run the Setup Guide & Install Skills
@@ -84,7 +84,9 @@ Open a new chat in the calling app and run an installed skill (restart the host 
 
 Two assistants with both roles provide 2 skills; all three provide 6. Deselecting an assistant leaves its existing skill files, paths, model, and permission choices intact. Clicking **Finish** or **Skip setup** dismisses the current guide version, while **Remind me later**, `Escape`, or closing the window leaves setup pending without undoing saved changes. Reopen the guide anytime from **Manage skills → Open setup guide**.
 
-> **System tray behavior**: Minimizing or closing the window sends AgentRally to the Windows system tray by default. Click **∧** on the taskbar to find the icon (click to restore, right-click → **Exit** to quit), or launch the same copy again to restore. Change both behaviors separately in **Settings → General**.
+> **Taskbar and system tray** — On a fresh installation, minimizing keeps AgentRally on the taskbar. Clicking **×** hides the window in the system tray. Click the tray icon or relaunch the same copy to restore the window. To quit, right-click the tray icon and select **Exit**.
+>
+> Upgrades preserve your preferences. If the taskbar button disappears when you minimize, turn off **Settings → General → Minimize to system tray**. You can set **Close to system tray** independently.
 
 ### Enabling Claude Code
 
@@ -135,6 +137,7 @@ Start a fresh session when switching access modes.
 
 ![Appearance settings](docs/settings-en.png)
 
+- **Saving settings** — Click **Save** to see a brief “Saved” message and keep your place on the page. Continue editing or click **Cancel** to discard unsaved changes since your last save and return to sessions.
 - **Appearance & General** — Choose system, light, or dark mode, font family and size, UI language, and refresh interval. Collaboration timeout defaults to 30 minutes for new profiles.
 - **CLI & model discovery** — The home page, setup guide, and **Connections** run configured or detected CLIs to check versions, sign-in status, and available models (may go online without sending a prompt; signed-in results are cached for 5 minutes). Click **Detect again** after switching accounts or trusting a new path. Model selections on skill cards save immediately and apply on the next call without reinstalling skills. A one-off `--model ID` always wins.
 - **AI communication language** — `CommunicationLanguage` in `settings.json` defaults to `ui` (follow interface). Choose `auto` to match the user's question, a preset (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`), or another supported language code. By default, assistants are instructed to preserve code, commands, paths, identifiers, and quoted logs (`PreserveTechnicalText`). Run `agent-rally-cli language --json` to inspect the resolved settings, or pass `--language en` for a one-turn override. Direct `--task` input and saved history are never auto-translated.
@@ -186,7 +189,7 @@ if ($LASTEXITCODE -eq 0 -and $first.saved) {
 ```
 
 - `--task -` reads UTF-8 stdin for multiline prompts; `--cwd` defaults to the current directory.
-- With `--json`, read `turn_id`, `session_id`, `answer`, and `saved` from stdout; notices and errors go to stderr.
+- With `ask --json`, successful results on stdout include `turn_id`, `session_id`, `answer`, and `saved`. Notices and errors go to stderr. If a task fails, read `error` and check the optional `error_code` for sign-in issues (`auth`), usage or rate limits (`quota`), model selection (`model`), or permissions (`denied`).
 - `--resume` requires a previously saved session ID with the same sender, target, access mode, and working directory.
 
 ### Troubleshooting

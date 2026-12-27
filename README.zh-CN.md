@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.8.3-2563eb" alt="Version 0.8.3" />
+  <img src="https://img.shields.io/badge/version-0.8.4-2563eb" alt="Version 0.8.4" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20跨平台%20CLI-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
 </p>
@@ -19,7 +19,7 @@
   <a href="README.md">English</a> ·
   简体中文 ·
   <a href="https://github.com/CC-ERROR/AgentRally/releases/latest"><strong>下载 Windows x64 便携版</strong></a> ·
-  <a href="docs/V0.8.3.md">更新日志</a> ·
+  <a href="docs/V0.8.4.md">更新日志</a> ·
   <a href="docs/V0.8.md">会话管理</a>
 </p>
 
@@ -47,7 +47,7 @@
 
 ### 1. 解压并启动
 
-1. 将 Windows x64 便携包 **AgentRally-win-x64.zip** 完整解压到准备长期使用的目录。
+1. 将 Windows x64 便携包 [**AgentRally-win-x64.zip**](https://github.com/CC-ERROR/AgentRally/releases/latest/download/AgentRally-win-x64.zip) 完整解压到准备长期使用的目录。
 2. 双击运行 **AgentRally.exe**，保留同目录下的 **agent-rally-cli.exe**。包内已含 .NET 运行时，无需配置系统 `PATH`。
 
 ### 2. 完成向导并安装技能
@@ -84,7 +84,9 @@
 
 双向使用时，选两位助手可安装 2 个技能，选三位可安装 6 个。取消选择会保留已有技能文件、路径、模型和权限设置。点击 **完成** 或 **跳过向导** 后当前版本不再自动弹出；**稍后提醒**、按 `Esc` 或关闭窗口会保持待完成状态且不撤销已保存设置。随时可从 **技能管理 → 重新打开设置向导** 再次进入。
 
-> **系统托盘说明**：默认情况下，最小化或关闭窗口会将 AgentRally 收到 Windows 系统托盘。点击任务栏右下角 **∧** 找到图标，单击恢复窗口，右键 **退出** 彻底关闭，也可再次启动同一份程序恢复窗口。可在 **设置 → 常规** 中分别调整最小化和关闭行为。
+> **任务栏与系统托盘** — 首次安装时，最小化会保留任务栏图标，点击 **×** 会将窗口隐藏到系统托盘。单击托盘图标或再次启动同一份程序可恢复窗口，右键单击托盘图标并选择 **退出** 可彻底关闭程序。
+>
+> 升级会保留已有设置。如果最小化后任务栏图标消失，请在 **设置 → 常规** 中关闭 **最小化到系统托盘**。你可以单独设置 **关闭窗口时最小化到托盘**。
 
 ### 启用 Claude Code
 
@@ -135,8 +137,9 @@ agent-rally-cli ask antigravity --write --task "修改 README.md 的安装步骤
 
 - **外观与常规** — 支持跟随系统 / 浅色 / 深色主题、字体字号、界面语言和刷新频率；新配置默认任务超时为 30 分钟。
 - **模型检测** — 首页、向导与 **AI 连接** 会运行 CLI 查询版本、登录状态与模型列表（可能联网但不发送提问，登录结果缓存 5 分钟）。切换账号或确认新路径可信后点击 **重新检测**。首页和安装卡片上的模型选择立即保存，下次调用即生效，无需重装技能；单次 `--model ID` 优先级最高。
+- **保存设置** — 点击 **保存** 后，页面会短暂显示「已保存」。你可以在原位置继续编辑，或点击 **取消** 放弃上次保存后的修改并返回对话。
 - **AI 交流语言** — `settings.json` 的 `CommunicationLanguage` 默认为 `ui`（跟随界面），可选 `auto`（跟随用户提问）、`zh-CN`、`zh-TW`、`en`、`ja`、`ko` 或其他受支持语言代码，默认保留代码、命令、路径、标识符和引用日志原文（`PreserveTechnicalText`）。可用 `agent-rally-cli language --json` 查看生效配置，或单次追加 `--language en` 临时指定；直接传入的 `--task` 与已有历史不会自动翻译。
-
+- 使用 `ask --json` 时，成功结果写入标准输出，包含 `turn_id`、`session_id`、`answer` 和 `saved`。提示及错误写入标准错误流。任务失败时，先查看 `error`，再根据可选的 `error_code` 排查登录状态（`auth`）、额度或限流（`quota`）、模型（`model`）或权限（`denied`）。
 ---
 
 ## 协作记录与隐私安全
