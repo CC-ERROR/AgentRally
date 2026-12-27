@@ -1,0 +1,63 @@
+name: Build and test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet build Cli -c Release
+      - name: Exercise all adapters without accounts
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { 'agent-rally-cli.exe' } else { 'agent-rally-cli' }
+          dotnet run --project Smoke -c Release -- "Cli/bin/Release/net8.0/$exe"
+
+  windows:
+    needs: cli
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet build AgentRally.sln -c Release
+      - run: dotnet run --project Checks -c Release --no-build
+      - run: dotnet run --project Checks -c Release --no-build -- --en
+      - name: Package and test extracted executables
+        shell: pwsh
+        run: |
+          ./publish.ps1
+          $expected = (Get-Content dist/AgentRally-win-x64.zip.sha256 -Raw).Split(' ')[0]
+          if ((Get-FileHash dist/AgentRally-win-x64.zip -Algorithm SHA256).Hash -ne $expected) { throw 'Package checksum mismatch' }
+          Expand-Archive dist/AgentRally-win-x64.zip -DestinationPath .local/extracted
+          foreach ($file in Get-ChildItem .local/extracted -File -Recurse) {
+            $relative = [IO.Path]::GetRelativePath((Resolve-Path .local/extracted).Path, $file.FullName)
+            $copy = Join-Path dist/AgentRally-win-x64 $relative
+            if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) { throw "Portable copy mismatch: $relative" }
+          }
+          dotnet run --project Checks -c Release --no-build -- --cli .local/extracted/agent-rally-cli.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project Smoke -c Release --no-build -- .local/extracted/agent-rally-cli.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentRally-win-x64
+          path: |
+            dist/AgentRally-win-x64.zip
+            dist/AgentRally-win-x64.zip.sha256
+          if-no-files-found: error

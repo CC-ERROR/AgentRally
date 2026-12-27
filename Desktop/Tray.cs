@@ -1,0 +1,68 @@
+using System.Windows;
+using Forms = System.Windows.Forms;
+
+namespace Desktop;
+
+public partial class MainWindow
+{
+    WindowState restoreState = WindowState.Normal;
+
+    internal void EnableTray()
+    {
+        using var resource = Application.GetResourceStream(new Uri("pack://application:,,,/AgentRally;component/app.ico")).Stream;
+        var icon = new System.Drawing.Icon(resource, Forms.SystemInformation.SmallIconSize);
+        var menu = new Forms.ContextMenuStrip();
+        var open = menu.Items.Add("AgentRally", null, (_, _) => RestoreWindow());
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        var exit = menu.Items.Add("Exit", null, (_, _) => Application.Current.Shutdown());
+        menu.Opening += (_, _) =>
+        {
+            open.Text = L("打开 AgentRally", "Open AgentRally");
+            exit.Text = L("退出", "Exit");
+        };
+        var tray = new Forms.NotifyIcon { Text = "AgentRally", Icon = icon, ContextMenuStrip = menu, Visible = true };
+        tray.MouseClick += (_, e) =>
+        {
+            if (e.Button == Forms.MouseButtons.Left) RestoreWindow();
+        };
+        StateChanged += (_, _) =>
+        {
+            if (WindowState != WindowState.Minimized) restoreState = WindowState;
+            else if (current.MinimizeToTray) HideToTray();
+        };
+        Closing += (_, e) =>
+        {
+            // Explicit Application.Shutdown also raises Closing, but cannot be cancelled.
+            if (!current.CloseToTray || !IsVisible) return;
+            e.Cancel = true;
+            Dispatcher.InvokeAsync(() => { if (IsVisible) HideToTray(); });
+        };
+        Closed += (_, _) =>
+        {
+            tray.Dispose();
+            menu.Dispose();
+            icon.Dispose();
+        };
+    }
+
+    void HideToTray()
+    {
+        timer.Stop();
+        Hide();
+    }
+
+    internal void RestoreWindow()
+    {
+        if (WindowState == WindowState.Minimized) WindowState = restoreState;
+        if (!IsVisible)
+        {
+            Show();
+            if (Options.Visibility != Visibility.Visible)
+            {
+                Configure();
+                Reload(false);
+            }
+        }
+        Activate();
+    }
+}

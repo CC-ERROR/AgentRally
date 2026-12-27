@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>AgentRally.Core</AssemblyName>
+    <RootNamespace>AgentRally.Core</RootNamespace>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="../skills/agent-rally-template.md" LogicalName="agent-rally-template.md" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.34" />
+  </ItemGroup>
+
+</Project>

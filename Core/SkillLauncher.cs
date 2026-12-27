@@ -1,0 +1,96 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace AgentRally.Core;
+
+// The published, single-file CLI doubles as a stable per-profile launcher when
+// installed under this name. Only forward to an identical, locked CLI binary.
+public static class SkillLauncher
+{
+    public const string Name = "agent-rally.exe";
+    public static string Folder => Path.Combine(History.Root, "bin");
+    public static string Entry => Path.Combine(Folder, Name);
+    public static string Registration => Path.Combine(History.Root, "installation.json");
+    const string Repair = "Open AgentRally from the trusted package and rescan skills.";
+    private sealed record Installation(string CliPath, string Version);
+
+    static string Digest(Stream stream) => Convert.ToHexString(SHA256.HashData(stream));
+
+    static void RejectLink(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Unexpected link in AgentRally installation.");
+    }
+
+    static FileStream OpenCli(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
+            !string.Equals(Path.GetFileName(path), "agent-rally-cli.exe", StringComparison.OrdinalIgnoreCase) ||
+            !File.Exists(path))
+            throw new IOException("Missing agent-rally-cli.exe. " + Repair);
+        RejectLink(path);
+        return File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    }
+
+    static void Replace(string path, Action<Stream> write)
+    {
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                write(output);
+            File.Move(temp, path, true);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    public static void Register(string cli, string expectedHash)
+    {
+        using var source = OpenCli(cli);
+        if (!string.Equals(Digest(source), expectedHash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("CLI does not match AgentRally. Extract both files from the same package.");
+        Directory.CreateDirectory(History.Root);
+        RejectLink(History.Root);
+        Directory.CreateDirectory(Folder);
+        RejectLink(Folder);
+        bool refresh = true;
+        if (File.Exists(Entry))
+        {
+            RejectLink(Entry);
+            using var existing = File.OpenRead(Entry);
+            refresh = !string.Equals(Digest(existing), expectedHash, StringComparison.OrdinalIgnoreCase);
+        }
+        if (refresh)
+        {
+            source.Position = 0;
+            Replace(Entry, stream => source.CopyTo(stream));
+        }
+        var data = JsonSerializer.SerializeToUtf8Bytes(new Installation(cli, typeof(SkillLauncher).Assembly.GetName().Version!.ToString()));
+        if (File.Exists(Registration))
+        {
+            RejectLink(Registration);
+            if (File.ReadAllBytes(Registration).AsSpan().SequenceEqual(data)) return;
+        }
+        Replace(Registration, stream => stream.Write(data));
+    }
+
+    public static int Forward(string[] args)
+    {
+        var self = Environment.ProcessPath!;
+        if (!string.Equals(self, Entry, StringComparison.OrdinalIgnoreCase) || !File.Exists(Registration))
+            throw new IOException("Missing AgentRally registration. " + Repair);
+        RejectLink(Registration);
+        var registration = JsonSerializer.Deserialize<Installation>(File.ReadAllText(Registration));
+        if (registration == null) throw new InvalidDataException(Repair);
+        using var target = OpenCli(registration.CliPath);
+        using var launcher = File.OpenRead(self);
+        if (target.Length != launcher.Length || Digest(target) != Digest(launcher))
+            throw new InvalidDataException("AgentRally CLI changed. " + Repair);
+        var info = new ProcessStartInfo(registration.CliPath) { UseShellExecute = false };
+        foreach (var arg in args) info.ArgumentList.Add(arg);
+        using var process = Process.Start(info) ?? throw new IOException(Repair);
+        process.WaitForExit();
+        return process.ExitCode;
+    }
+}
