@@ -1,3 +1,4 @@
+using AgentRally.Core;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -6,6 +7,7 @@ using System.Text.Json;
 const string id = "42b83b1c-f69c-4a48-90e5-dc10f3926509";
 const string task = "Review '文件' & $HOME\nsecond line";
 Console.OutputEncoding = Console.InputEncoding = new UTF8Encoding(false);
+if (args is ["--sleep-child"]) { Thread.Sleep(15000); return 0; }
 if (args is ["--version"])
 {
     Console.WriteLine(Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_VERSION") ?? "2.1.358 (Claude Code)");
@@ -26,8 +28,15 @@ if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
             Directory.EnumerateFileSystemEntries(Environment.CurrentDirectory).Any()) return 15;
     }
     var prompt = codex || claude ? Console.In.ReadToEnd() : args[^1];
-    bool editing = args.Contains(codex ? "workspace-write" : claude ? "acceptEdits" : "accept-edits");
-    if (claude)
+    bool full = prompt.StartsWith("Full access task.");
+    bool editing = full || args.Contains(codex ? "workspace-write" : claude ? "acceptEdits" : "accept-edits");
+    if (codex && args.Contains("danger-full-access") != full) return 9;
+    if (full && claude && (!args.Contains("bypassPermissions") || args.Contains("--restricted") ||
+        !args.Contains("Read,Glob,Grep,Edit,Write,Bash,PowerShell,WebFetch,WebSearch") ||
+        !args.Contains("--safe-mode") || !args.Contains("--strict-mcp-config"))) return 9;
+    if (full && !claude && !codex && (args.Contains("--sandbox") || !args.Contains("--no-server") ||
+        !args.Contains("""{"toolPermission":"always-proceed","enableTerminalSandbox":false}"""))) return 9;
+    if (claude && !full)
     {
         string Value(string key) => args[Array.IndexOf(args, key) + 1];
         if (Value("--tools") != (editing ? "Read,Glob,Grep,Edit,Write" : "Read,Glob,Grep") ||
@@ -44,9 +53,15 @@ if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
                 !prompt.Contains("No shell commands")) return 9;
         }
     }
+    if (!codex && !args.Contains("stream-json")) return 18;
+    if (claude && (!args.Contains("--verbose") || !args.Contains("--include-partial-messages"))) return 19;
+    if (!codex && !claude && (!args.Contains("--print-timeout") ||
+        args[Array.IndexOf(args, "--print-timeout") + 1] != "0")) return 17;
     bool reviewing = Environment.GetEnvironmentVariable("AGENT_RALLY_DEPTH") == "2";
     if ((!editing && !args.Contains(codex ? "read-only" : "plan")) ||
-        (!codex && !claude && (!args.Contains("--sandbox") || !args.Contains("--no-server") ||
+        (!full && !codex && !claude && (!args.Contains("--sandbox") || !args.Contains("--no-server") ||
+            args.Contains("--settings") != editing ||
+            (editing && args[Array.IndexOf(args, "--settings") + 1] != """{"toolPermission":"proceed-in-sandbox"}""") ||
             args.Contains("--dangerously-skip-permissions") || prompt.Contains("Do not run shell commands") == editing)) ||
         (reviewing && (editing || !prompt.Contains("Review the current workspace") || !prompt.Contains("example.txt"))) ||
         (!reviewing && Environment.GetEnvironmentVariable("AGENT_RALLY_DEPTH") != "1") ||
@@ -59,9 +74,14 @@ if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
     if (preserve != null && prompt.Contains("Keep code, commands") != (preserve == "yes")) return 5;
     var resume = Array.IndexOf(args, codex ? "resume" : claude ? "--resume" : "--conversation");
     var answer = resume < 0 ? "收到" : args[resume + 1] == id ? "resumed" : "wrong ID";
+    if (Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_EDIT") == "network")
+    {
+        Console.WriteLine(JsonSerializer.Serialize(new { @event = "result", result = new { status = "ERROR", error = "connection reset", response = "draft reply" } }));
+        return 1;
+    }
     if (editing)
     {
-        if (!prompt.Contains("Workspace edit request") || !File.Exists("smoke-workspace")) return 6;
+        if ((!full && !prompt.Contains("Workspace edit request")) || !File.Exists("smoke-workspace")) return 6;
         File.AppendAllText("example.txt", "edit");
         answer = "edited";
         var mode = Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_EDIT");
@@ -79,14 +99,42 @@ if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
         answer = codex ? "codex reviewed" : claude ? "claude reviewed" : "agy reviewed";
     }
     string sessionId = editing ? "767ff1a2-6af4-45b5-8acd-403966172765" : id;
+    var scenario = Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_EDIT");
+    if (scenario == "progress")
+    {
+        for (var i = 1; i <= 3; i++)
+        {
+            if (codex) Console.WriteLine("""{"type":"item.updated","item":{"type":"command_execution"}}""");
+            else if (claude) Console.WriteLine("""{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"draft"}}}""");
+            else Console.WriteLine("""{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"draft"}}""");
+            Console.Out.Flush();
+            if (!SpinWait.SpinUntil(() => File.Exists($"next-{i}"), 8000)) return 20;
+        }
+        Console.WriteLine("""{"type":"ping","event":"heartbeat"}""");
+        Console.Error.WriteLine("diagnostics");
+        Console.Out.Flush();
+        File.WriteAllText("quiet", "");
+        if (!SpinWait.SpinUntil(() => File.Exists("finish"), 8000)) return 21;
+    }
     if (claude)
         Console.WriteLine(JsonSerializer.Serialize(new { type = "result", subtype = "success", is_error = false, result = answer, session_id = sessionId }));
     else if (codex)
     {
         Console.WriteLine(JsonSerializer.Serialize(new { type = "thread.started", thread_id = sessionId }));
         Console.WriteLine(JsonSerializer.Serialize(new { type = "item.completed", item = new { type = "agent_message", text = answer } }));
+        if (scenario != "interrupt") Console.WriteLine("""{"type":"turn.completed"}""");
     }
-    else Console.WriteLine(JsonSerializer.Serialize(new { status = "SUCCESS", conversation_id = sessionId, response = answer }));
+    else Console.WriteLine(JsonSerializer.Serialize(new { @event = "result", result = new { status = "SUCCESS", conversation_id = sessionId, response = answer } }));
+    if (Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_EDIT") == "interrupt")
+    {
+        Console.Out.Flush();
+        using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--sleep-child")
+            { UseShellExecute = false, CreateNoWindow = true })!;
+        var key = prompt.Split("AGENT_RALLY_TURN=")[1].Split('\n')[0];
+        File.WriteAllText("interrupt.tmp", $"{key} {Environment.ProcessId} {child.Id}");
+        File.Move("interrupt.tmp", "interrupt.ready", true);
+        Thread.Sleep(15000);
+    }
     return 0;
 }
 
@@ -298,8 +346,23 @@ try
         Check(Ask(false, target, "--resume", session).Contains("access mode"), "resume cannot inherit writes");
         Check(Ask(true, target, "--resume", session, "--write").Contains("edited"), "explicit write resume");
     }
+    File.WriteAllText(settings, files.Insert(1, "\"DelegationPermission\":\"full-access\","));
+    foreach (var target in names)
+    {
+        using var result = JsonDocument.Parse(Ask(true, target, "--no-save", "--review"));
+        Check(result.RootElement.GetProperty("access").GetString() == "full-access" &&
+            result.RootElement.GetProperty("review").GetString() == "completed", target + " full access with read-only review");
+        Check(Ask(true, target, "--read-only", "--no-save").Contains("read-only"), target + " full access honors read-only");
+    }
+    File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"full-access","Providers":{"codex":{"HostEnabled":true,"TargetEnabled":true,"AccessLimit":"workspace-write"},"claude":{"TargetEnabled":true,"AccessLimit":"read-only"}}}""");
+    Check(Ask(true, "codex", "--no-save").Contains("workspace-write"), "workspace cap under full access");
+    Check(Ask(true, "claude", "--no-save").Contains("read-only"), "read-only cap under full access");
+    Check(Ask(false, "claude", "--write").Contains("read-only"), "explicit write cannot override read-only cap");
     File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"workspace-write","NestedDelegation":"review-once"}""");
     Check(Ask(true, "codex", "--read-only").Contains("read-only"), "explicit read-only override");
+    if (agyWrites)
+        Check(Ask(true, "antigravity").Contains("edited"), "Antigravity inherits workspace write with sandboxed commands");
+    Check(Ask(true, "antigravity", "--read-only").Contains("read-only"), "Antigravity read-only override");
     Check(Run(true, "ask", "codex", "--no-project", "--task", task, "--json", "--no-save").Contains("read-only"), "chat overrides workspace write");
     Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_EDIT", "request");
     Check(Run(true, "ask", "codex", "--cwd", project.FullName, "--task", task, "--no-save").Contains("edited"), "no automatic review without a caller");
@@ -321,6 +384,81 @@ try
         File.WriteAllText(Path.Combine(project.FullName, "release"), "");
         running.GetAwaiter().GetResult();
     }
+    Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_EDIT", "network");
+    var failed = Ask(false, "antigravity", "--read-only", "--no-save");
+    Check(failed.Contains("\"error_code\":\"network\"") && failed.Contains("draft reply"), "network preserves incomplete answer");
+    Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_EDIT", "interrupt");
+    File.WriteAllText(settings, """{"Version":2,"TimeoutMinutes":3}""");
+    var ready = Path.Combine(project.FullName, "interrupt.ready");
+    var active = Task.Run(() => Ask(false, "codex", "--save"));
+    Check(SpinWait.SpinUntil(() => File.Exists(ready), 10000), "cancellable task reached provider");
+    var parts = File.ReadAllText(ready).Split(' ');
+    using var worker = Process.GetProcessById(int.Parse(parts[1]));
+    using var child = Process.GetProcessById(int.Parse(parts[2]));
+    Check(TaskStop.Request(parts[0]).GetAwaiter().GetResult(), "desktop stop accepted");
+    using var stopped = JsonDocument.Parse(active.GetAwaiter().GetResult().TrimEnd().Split('\n')[^1]);
+    Check(stopped.RootElement.GetProperty("error_code").GetString() == "cancelled" &&
+        stopped.RootElement.GetProperty("answer").GetString()!.Contains("收到"), "cancelled CLI retains parsed partial response");
+    Check(worker.WaitForExit(3000) && child.WaitForExit(3000), "provider and its child stopped");
+    Check(History.ReadExisting(Path.GetDirectoryName(settings)!).Single(t => t.Key == parts[0]).State == "已取消",
+        "cancelled state saved in history");
+    Check(!TaskStop.Request(parts[0]).GetAwaiter().GetResult(), "stale stop rejected");
+
+    Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_EDIT", "progress");
+    foreach (var target in names)
+    {
+        var folder = root.CreateSubdirectory("progress-" + target).FullName;
+        Environment.SetEnvironmentVariable(Assistants.Get(target).EnvKey, Environment.ProcessPath);
+        var sample = new Turn(Guid.NewGuid().ToString(), target, "", folder, 0, task, "", "进行中");
+        var clock = new ProgressClock();
+        var run = Delegation.Execute(sample, new Preferences(), false, default, clock);
+        for (int i = 1; i <= 3; i++)
+        {
+            if (!SpinWait.SpinUntil(() => clock.Events >= i, 5000)) throw new Exception($"Missing {target} progress {i}");
+            clock.Tick(i * 4 + 2);
+            Check(!run.IsCompleted, $"{target} remains active at minute {i * 4 + 2}");
+            File.WriteAllText(Path.Combine(folder, $"next-{i}"), "");
+        }
+        if (!SpinWait.SpinUntil(() => File.Exists(Path.Combine(folder, "quiet")), 5000)) throw new Exception("No quiet marker");
+        Check(clock.Events == 3, $"{target} ignores heartbeat and stderr");
+        if (target == "codex") File.WriteAllText(Path.Combine(folder, "finish"), "");
+        else clock.Tick(17);
+        var outcome = run.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        Check(target == "codex" ? outcome.Turn.State == "已完成" :
+            outcome.ErrorCode == "timeout" && outcome.Turn.State == "已超时" && outcome.Turn.Answer.Contains("draft"),
+            $"{target} long active task completes or stops only after five silent minutes");
+    }
+    Check(Replies.ClassifyError("print timeout after 10m0s") == "timeout" &&
+          Replies.ClassifyError("connection reset") == "network", "timeout separate from network");
     return 0;
 }
 finally { root.Delete(true); }
+
+// Advance four minutes per provider event. Ticks exercise the real idle callback without sleeping.
+sealed class ProgressClock : TimeProvider
+{
+    TimerCallback? tick;
+    long minute;
+    int events = -1;
+    public int Events => Volatile.Read(ref events);
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp()
+    {
+        if (Thread.CurrentThread == ticking) return Volatile.Read(ref minute) * 60 * TimestampFrequency;
+        return Interlocked.Increment(ref events) * 4L * 60 * TimestampFrequency;
+    }
+    Thread? ticking;
+    public void Tick(long at)
+    {
+        ticking = Thread.CurrentThread;
+        Volatile.Write(ref minute, at);
+        tick!(null);
+        ticking = null;
+    }
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        if (dueTime != TimeSpan.FromMinutes(5)) throw new Exception("Unexpected idle interval");
+        tick = callback;
+        return new Timer(callback, state, Timeout.Infinite, Timeout.Infinite);
+    }
+}

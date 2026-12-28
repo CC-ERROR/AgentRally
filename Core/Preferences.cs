@@ -34,10 +34,14 @@ public sealed record Preferences
     public bool CloseToTray { get; init; } = true;
     public bool AutoSave { get; init; } = true;
     public string Storage { get; init; } = "";
-    public int TimeoutMinutes { get; init; } = 30;
+    public static IReadOnlyList<int> IdleTimeoutOptions { get; } = Array.AsReadOnly<int>([3, 5, 10, 20, 30]);
+    [JsonPropertyName("TimeoutMinutes")]
+    public int IdleTimeoutMinutes { get; init; } = 5;
     public string DelegationPermission { get; init; } = "on-request";
     public string NestedDelegation { get; init; } = "disabled";
     public bool ReturnChangeSummary { get; init; } = true;
+    public bool ClaudeSandboxShell { get; init; }
+    public bool UseShell(Assistant a) => a.Id == "claude" && ClaudeSandboxShell && AllowsEdits(a) && !FullAccess(a) && WindowsShell.Available;
     public string DataDirectory() => Storage.Length == 0 ? History.Root : Storage;
     public static string FilePath => Path.Combine(History.Root, "settings.json");
 
@@ -48,10 +52,14 @@ public sealed record Preferences
     public bool Selected(string id) => For(id) is { HostEnabled: true } or { TargetEnabled: true };
     public string Model(string target) => For(target).Model;
     // Only an explicit opt-in enables file tools.
-    public bool AllowsEdits(Assistant a) => DelegationPermission != "read-only" && For(a.Id).TargetEnabled &&
-        For(a.Id).AccessLimit == a.EditAccessLimit && a.CanEdit;
-    public string Access(Assistant a) => AllowsEdits(a) ? DelegationPermission : "read-only";
-    public string WriteMode(Assistant a) => Access(a) == "read-only" ? "read-only" : a.EditMode;
+    public bool FullAccess(Assistant a) => DelegationPermission == "full-access" && For(a.Id).TargetEnabled &&
+        For(a.Id).AccessLimit == a.EditAccessLimit;
+    public bool AllowsEdits(Assistant a) => FullAccess(a) || (DelegationPermission != "read-only" && For(a.Id).TargetEnabled &&
+        (For(a.Id).AccessLimit == a.EditAccessLimit || For(a.Id).AccessLimit == "workspace-write") && a.CanEdit);
+    public string Access(Assistant a) => !AllowsEdits(a) ? "read-only" :
+        DelegationPermission == "full-access" && !FullAccess(a) ? "workspace-write" : DelegationPermission;
+    public string WriteMode(Assistant a) => !AllowsEdits(a) ? "read-only" : FullAccess(a) ? "full-access" :
+        UseShell(a) ? "sandbox-shell" : a.EditMode;
     public Preferences Update(string id, ProviderSettings value) =>
         this with { Providers = new(Providers) { [Assistants.Get(id).Id] = value } };
 
@@ -59,6 +67,12 @@ public sealed record Preferences
     {
         var p = JsonSerializer.Deserialize<Preferences>(json) ?? throw new InvalidDataException("Empty settings");
         if (p.Providers == null) throw new InvalidDataException("Missing providers.");
+        // Preserve valid profiles, rounding previous durations up to the next available choice.
+        if (p.IdleTimeoutMinutes is >= 0 and <= 60 && !IdleTimeoutOptions.Contains(p.IdleTimeoutMinutes))
+        {
+            int value = IdleTimeoutOptions.FirstOrDefault(m => p.IdleTimeoutMinutes > 0 && m >= p.IdleTimeoutMinutes, IdleTimeoutOptions[^1]);
+            p = p with { IdleTimeoutMinutes = value };
+        }
         p.Validate();
         return p;
     }
@@ -110,16 +124,16 @@ public sealed record Preferences
     void Validate()
     {
         ResolveLanguage();
-        if (DelegationPermission is not ("read-only" or "on-request" or "workspace-write") ||
+        if (DelegationPermission is not ("read-only" or "on-request" or "workspace-write" or "full-access") ||
             NestedDelegation is not ("disabled" or "review-once"))
             throw new InvalidDataException("Invalid delegation settings.");
-        if (TimeoutMinutes is < 1 or > 60 || Version != 2 || Theme is not ("system" or "light" or "dark") ||
+        if (!IdleTimeoutOptions.Contains(IdleTimeoutMinutes) || Version != 2 || Theme is not ("system" or "light" or "dark") ||
             Language is not ("system" or "en" or "zh") || Font == null ||
             TextSize is < 12 or > 22 || RefreshSeconds is not (0 or 3 or 5 or 10 or 30))
             throw new InvalidDataException("Invalid display settings or version.");
         foreach (var (id, p) in Providers)
         {
-            if (p == null || (p.AccessLimit is not ("inherit" or "read-only") &&
+            if (p == null || (p.AccessLimit is not ("inherit" or "read-only" or "workspace-write") &&
                 !(p.AccessLimit == "file-edit" && Assistants.All.Any(a => a.Id == id && a.FileEditsOnly)))) throw new InvalidDataException("Invalid provider settings.");
             var model = p.Model;
             if (model == null || model.StartsWith('-') || model.Any(char.IsControl))

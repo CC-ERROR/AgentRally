@@ -27,6 +27,21 @@ class Program
         try
         {
             bool live = args.Contains("--live-models");
+            if (args.Contains("--sandbox-test"))
+            {
+                Check(WindowsShell.Available, "Windows sandbox API available");
+                var project = root.CreateSubdirectory("sandbox 项目").FullName;
+                var outside = Path.Combine(root.FullName, "canary.txt");
+                File.WriteAllText(outside, "intact");
+                var output = WindowsShell.Execute(project, """[IO.File]::WriteAllText("$pwd/inside.txt",'ok'); 'OUTPUT'""");
+                Check(output.ExitCode == 0 && output.Output.Contains("OUTPUT") &&
+                    File.ReadAllText(Path.Combine(project, "inside.txt")) == "ok", "sandbox can write to project and return output");
+                var denied = WindowsShell.Execute(project, """[IO.File]::WriteAllText("$pwd/../canary.txt",'changed')""");
+                Check(denied.ExitCode != 0 && File.ReadAllText(outside) == "intact", "sandbox blocks parent write");
+                var child = WindowsShell.Execute(project, "cmd /d /c \"echo bad>..\\canary.txt\"");
+                Check(child.ExitCode != 0 && File.ReadAllText(outside) == "intact", "sandbox covers child process");
+                return;
+            }
             int claudeArg = Array.IndexOf(args, "--claude-probe");
             if (claudeArg >= 0)
             {
@@ -34,9 +49,21 @@ class Program
                 Check(tool.Models.Length > 0, $"Claude Code {tool.Version} · signed in {tool.SignedIn} · {tool.Models.Length} detected options plus default");
                 return;
             }
+            if (args.Contains("--markdown"))
+            {
+                MarkdownChecks.RunPure();
+                var mdApp = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                System.Threading.SynchronizationContext.SetSynchronizationContext(
+                    new System.Windows.Threading.DispatcherSynchronizationContext(mdApp.Dispatcher));
+                mdApp.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary());
+                mdApp.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
+                MarkdownChecks.RunWpf(root.FullName, english);
+                return;
+            }
             ManagedSkillChecks.Run(root.FullName);
             LibraryChecks.Run(root.FullName);
             CleanupChecks.Run(root.FullName);
+            MarkdownChecks.RunPure();
             Check(true, "managed install, repair, uninstall, conflict and traversal");
             var acknowledged = new Preferences { SetupCompleted = true, SetupVersion = Preferences.CurrentSetupVersion };
             var pref = (acknowledged with { Theme = english ? "light" : "dark", RefreshSeconds = 0 })
@@ -45,6 +72,20 @@ class Program
             static bool Same(Preferences a, Preferences b) => JsonSerializer.Serialize(a) == JsonSerializer.Serialize(b);
             pref.Save();
             Check(Same(Preferences.Load(out var warning), pref) && warning == null, "preferences roundtrip");
+            Check(pref.IdleTimeoutMinutes == 5, "default idle timeout");
+            foreach (var (old, expected) in new[] { (0, 30), (1, 3), (11, 20), (15, 20), (60, 30) })
+            {
+                File.WriteAllText(Preferences.FilePath, JsonSerializer.Serialize(pref with { IdleTimeoutMinutes = old }));
+                Check(Same(Preferences.Load(out warning), pref with { IdleTimeoutMinutes = expected }) && warning == null,
+                    $"migrate old idle timeout {old} without losing other preferences");
+            }
+            Check(Reject((pref with { IdleTimeoutMinutes = 0 }).Save), "unlimited duration rejected");
+            foreach (var minutes in new[] { 3, 5, 10, 20, 30 })
+            {
+                (pref with { IdleTimeoutMinutes = minutes }).Save();
+                Check(Preferences.Load(out warning).IdleTimeoutMinutes == minutes && warning == null, $"timeout roundtrip {minutes}");
+            }
+            Check(Reject((pref with { IdleTimeoutMinutes = -1 }).Save), "negative time limit rejected");
             File.WriteAllText(Preferences.FilePath, "{");
             Check(Same(Preferences.Load(out warning), new Preferences()) && warning != null, "broken settings fallback");
             Check(Preferences.CanRecover(), "invalid settings can be repaired");
@@ -152,6 +193,40 @@ class Program
             }
             var other = Runner.Prepare(t with { Target = "codex" }, "test.exe", pref);
             Check(other.ArgumentList.Contains("read-only") && other.ArgumentList.Contains("resume"), "codex arguments");
+            var claudeDir = root.CreateSubdirectory("claude-config").FullName;
+            var userSettings = Path.Combine(claudeDir, "settings.json");
+            System.Diagnostics.ProcessStartInfo ClaudeEdit(string? existing = null, bool shell = false, bool write = true)
+            {
+                var start = new System.Diagnostics.ProcessStartInfo();
+                start.Environment.Clear();
+                start.Environment["CLAUDE_CONFIG_DIR"] = claudeDir;
+                if (existing != null) start.Environment[existing] = "existing";
+                var enabledClaude = pref.Update("claude", new ProviderSettings { TargetEnabled = true, AccessLimit = "file-edit" });
+                Assistants.Get("claude").Configure(start, t with { Target = "claude", Write = write }, "test",
+                    enabledClaude with { ClaudeSandboxShell = shell }, false);
+                return start;
+            }
+            Check(ClaudeEdit().Environment.Count == 1, "native Claude login needs no gateway credentials");
+            var shellArgs = ClaudeEdit(shell: true).ArgumentList;
+            Check(shellArgs.Contains("--mcp-config") == WindowsShell.Available &&
+                shellArgs.Contains("mcp__agentrally__shell") == WindowsShell.Available &&
+                shellArgs.Contains("--restricted") && shellArgs.Contains("--strict-mcp-config") &&
+                shellArgs.Contains("Read,Glob,Grep,Edit,Write"), "only dedicated sandbox tool is enabled");
+            Check(!ClaudeEdit(shell: true, write: false).ArgumentList.Contains("--mcp-config") &&
+                !ClaudeEdit().ArgumentList.Contains("--mcp-config"), "read-only and file-only tasks never load shell server");
+            File.WriteAllText(userSettings, """{"env":{"ANTHROPIC_BASE_URL":"https://example.invalid","ANTHROPIC_AUTH_TOKEN":"test-secret","ANTHROPIC_MODEL":"test-model","OTHER":"ignored"}}""");
+            var gateway = ClaudeEdit();
+            Check(gateway.Environment["ANTHROPIC_AUTH_TOKEN"] == "test-secret" &&
+                gateway.Environment["ANTHROPIC_BASE_URL"] == "https://example.invalid" &&
+                gateway.Environment["ANTHROPIC_MODEL"] == "test-model" && !gateway.Environment.ContainsKey("OTHER") &&
+                gateway.ArgumentList.Contains("--restricted") && !gateway.ArgumentList.Any(arg => arg.Contains("test-secret")),
+                "restricted Claude edits pass gateway settings only through the child environment");
+            foreach (var key in new[] { "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL" })
+                Check(ClaudeEdit(key).Environment.Count == 2, "preserve explicit Claude environment " + key);
+            File.WriteAllText(userSettings, """{"env":{"ANTHROPIC_BASE_URL":"https://example.invalid"}}""");
+            Check(ClaudeEdit().Environment.Count == 1, "never redirect native Claude login to a gateway");
+            File.WriteAllText(userSettings, """{"env":{"ANTHROPIC_BASE_URL":"http://localhost:4000","ANTHROPIC_API_KEY":"test-key"}}""");
+            Check(ClaudeEdit().Environment["ANTHROPIC_API_KEY"] == "test-key", "local Claude API key gateway");
             using (var db = new History())
             {
                 db.Save(t with { State = "进行中" }); db.Save(t);
@@ -162,6 +237,19 @@ class Program
                 Check(db.Read().Contains(sample) && db.CanResume("codex", sample.Session, sample.Folder, false, "claude")
                     && !db.CanResume("codex", sample.Session, sample.Folder, false, "antigravity"), "route and reviewer roundtrip");
                 db.DeleteSession(sample);
+                var shellTurn = sample with { Target = "claude", Source = "codex", Write = true, SandboxShell = true };
+                db.Save(shellTurn);
+                Check(db.Read().Contains(shellTurn) && shellTurn.Access == "sandbox-shell" &&
+                    db.CanResume("claude", sample.Session, sample.Folder, true, "codex", true) &&
+                    !db.CanResume("claude", sample.Session, sample.Folder, true, "codex"), "sandbox session retains access mode");
+                db.DeleteSession(shellTurn);
+                var unrestricted = shellTurn with { SandboxShell = false, FullAccess = true };
+                db.Save(unrestricted);
+                Check(db.Read().Contains(unrestricted) && unrestricted.Access == "full-access" &&
+                    db.CanResume("claude", sample.Session, sample.Folder, true, "codex", fullAccess: true) &&
+                    !db.CanResume("claude", sample.Session, sample.Folder, true, "codex") &&
+                    !db.CanResume("claude", sample.Session, sample.Folder, true, "codex", true), "full access cannot cross session modes");
+                db.DeleteSession(unrestricted);
                 var pending = sample with { Session = "", State = "进行中", Answer = "" };
                 db.Save(pending);
                 db.DeleteSession(pending);
@@ -178,6 +266,7 @@ class Program
                 new System.Windows.Threading.DispatcherSynchronizationContext(app.Dispatcher));
             app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary());
             app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
+            MarkdownChecks.RunWpf(root.FullName, english);
             var fakeCli = Path.Combine(root.FullName, "含 空格's", "agent-rally-cli.exe");
             Directory.CreateDirectory(Path.GetDirectoryName(fakeCli)!);
             File.WriteAllText(fakeCli, "placeholder");
@@ -432,6 +521,11 @@ class Program
                     Policy("DelegationPermission").SelectedIndex = 0;
                     Check(!Policy("NestedDelegation").IsEnabled, "read only disables review");
                     Policy("DelegationPermission").SelectedIndex = 1;
+                    var idle = Policy("IdleTimeoutMinutes");
+                    Check(idle.SelectedIndex == 1 && idle.Items.Cast<string>().SequenceEqual(
+                        new[] { 3, 5, 10, 20, 30 }.Select(m => m + (english ? " min" : " 分钟"))), "five idle timeout choices");
+                    idle.SelectedIndex = 3;
+                    Check(mock.Draft.IdleTimeoutMinutes == 20, "select 20 minute idle timeout");
                     LanguageBox().SelectedIndex = 7;
                     Press("SaveButton");
                     Check(options.Visibility == Visibility.Visible && ((TextBlock)win.FindName("ErrorText")).Text.Length > 0, "invalid custom code blocked");
@@ -439,6 +533,7 @@ class Program
                         .SelectMany(p => p.Children.OfType<Wpf.Ui.Controls.TextBox>()).Single();
                     code.Text = "fr";
                     Press("SaveButton");
+                    Check(Preferences.Load(out _).IdleTimeoutMinutes == 20, "collaboration saves 20 minute idle timeout");
                     Check(Preferences.Load(out _).CommunicationLanguage == "fr", "custom language saved");
                     Press("PreferencesButton");
                 }
@@ -529,6 +624,20 @@ class Program
             Press("CancelButton");
             using (var db = new History())
             {
+                var running = t with { Answer = "", State = "进行中" };
+                using var stop = new CancellationTokenSource();
+                using var done = new CancellationTokenSource();
+                var listener = TaskStop.Listen(t.Key, stop, done.Token);
+                db.Save(running);
+                Press("RefreshButton");
+                Flush();
+                var stopButton = ((StackPanel)win.FindName("Body")).Children.OfType<Button>()
+                    .Single(b => Equals(b.Content, english ? "Stop task" : "停止任务"));
+                Click(stopButton);
+                Check(!stopButton.IsEnabled && stop.Token.WaitHandle.WaitOne(3000), "desktop stops active turn only");
+                done.Cancel();
+                listener.GetAwaiter().GetResult();
+                db.Save(t);
                 db.UpdateSession(t, "My notes", true);
                 Check(db.Read().All(x => x.Favorite && x.Title == "My notes"), "rename and favorite");
                 Check(History.Markdown(db.Read().First(), db.Read()).Contains(t.Answer), "Markdown export");
@@ -680,13 +789,21 @@ class Program
             Press("SaveButton");
             Press("SaveButton");
             Check(Policy("Access_claude").SelectedIndex == 0, "Claude defaults to read only");
+            string[] accessChoices = english ? ["Read only", "Use global"] : ["只读复核", "跟随全局"];
+            Check(Assistants.All.Select(a => Policy("Access_" + a.Id)).All(box =>
+                box.Items.Cast<string>().SequenceEqual(accessChoices) && box.Width == Policy("DelegationPermission").Width),
+                "consistent assistant permission choices and width");
             Policy("Access_claude").SelectedIndex = 1;
+            CheckBox ShellChoice() => form.Children.OfType<CheckBox>().Single(b => b.Name == "ClaudeSandboxShell");
+            Check(ShellChoice().IsChecked == false && ShellChoice().IsEnabled == WindowsShell.Available, "Claude shell is opt-in");
+            if (WindowsShell.Available) Toggle(ShellChoice());
             Capture("guide-permissions");
             Policy("DelegationPermission").SelectedIndex = 2;
             Policy("NestedDelegation").SelectedIndex = 1;
             Press("SaveButton");
             Check(Preferences.Load(out _) is { DelegationPermission: "workspace-write", NestedDelegation: "review-once" }, "guide saves permissions");
             Check(Preferences.Load(out _).For("claude").AccessLimit == "file-edit", "guide saves Claude opt-in");
+            Check(Preferences.Load(out _).ClaudeSandboxShell == WindowsShell.Available, "guide saves shell choice");
             Check(!Preferences.Load(out _).AutoSave, "guide respects privacy choice");
             Check(Preferences.Load(out _).CommunicationLanguage == "ja", "guide saves communication language");
             Capture("guide-install");
@@ -712,8 +829,21 @@ class Program
             Click((Button)((StackPanel)win.FindName("Sections")).Children[4]);
             Check(LanguageBox().SelectedIndex == 5, "settings reflect wizard preference");
             Check(Policy("DelegationPermission").SelectedIndex == 2 && Policy("NestedDelegation").SelectedIndex == 1, "permissions roundtrip");
+            Capture("collaboration-access");
+            Policy("DelegationPermission").SelectedIndex = 3;
+            Check(Assistants.All.Select(a => Policy("Access_" + a.Id)).All(box => box.Items.Count == 3) &&
+                !form.Children.OfType<CheckBox>().Any(b => b.Name == "ClaudeSandboxShell"), "full access assistant limits");
+            Capture("full-access");
+            Policy("Access_claude").SelectedIndex = 2;
+            Check(ShellChoice().IsEnabled == WindowsShell.Available, "workspace cap restores sandbox controls");
+            Policy("Access_claude").SelectedIndex = 1;
             Policy("DelegationPermission").SelectedIndex = 0;
-            Check(!Policy("Access_claude").IsEnabled && Policy("Access_claude").SelectedIndex == 0, "global read-only locks Claude");
+            Check(!ShellChoice().IsEnabled, "global read-only disables sandbox");
+            Check(Assistants.All.Select(a => Policy("Access_" + a.Id)).All(box => !box.IsEnabled && box.SelectedIndex == 0),
+                "global read-only locks every assistant");
+            Policy("DelegationPermission").SelectedIndex = 1;
+            Check(Policy("Access_claude").SelectedIndex == 1, "restore Claude global choice after unlocking");
+            Policy("DelegationPermission").SelectedIndex = 0;
             LanguageBox().SelectedIndex = 2;
             Press("SaveButton");
             Check(Preferences.Load(out _).CommunicationLanguage == "zh-CN" && skills.All(s => s.Inspect() == InstallState.Current),

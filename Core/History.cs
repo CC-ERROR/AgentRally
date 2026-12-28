@@ -5,7 +5,7 @@ namespace AgentRally.Core;
 public record Turn(string Key, string Target, string Session, string Folder, long Started,
                    string Question, string Answer, string State, string Model = "", string Alias = "", bool Favorite = false, bool Write = false,
     string Source = "", string Reviewer = "", string ReviewState = "", string ActualModel = "",
-    string SourceSessionId = "", string SourceSessionTitle = "")
+                   string SourceSessionId = "", string SourceSessionTitle = "", bool SandboxShell = false, bool FullAccess = false)
 {
     public string SessionLink => Link(Target, Session);
     public string SourceLink => Link(Source, SourceSessionId);
@@ -16,7 +16,8 @@ public record Turn(string Key, string Target, string Session, string Folder, lon
         "claude" => "claude://sessions/" + Uri.EscapeDataString(id),
         _ => ""
     };
-    public string Access => Write ? Assistants.All.FirstOrDefault(a => a.Id == Target)?.EditMode ?? "workspace-write" : "read-only";
+    public string Access => !Write ? "read-only" : FullAccess ? "full-access" : SandboxShell ? "sandbox-shell" :
+        Assistants.All.FirstOrDefault(a => a.Id == Target)?.EditMode ?? "workspace-write";
     public string Route => (Source == "" ? "" : Assistants.Display(Source) + " ") + "→ " + Assistants.Display(Target);
     public string Time => DateTimeOffset.FromUnixTimeMilliseconds(Started).LocalDateTime.ToString("MM/dd  HH:mm");
     public string DisplayTitle => (Favorite ? "★  " : "") + Title;
@@ -64,6 +65,8 @@ public sealed class History : IDisposable
                 id TEXT PRIMARY KEY, source TEXT NOT NULL, reviewer TEXT NOT NULL, review_state TEXT NOT NULL, actual_model TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS write_turns (id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS shell_turns (id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS full_access_turns (id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS turn_origins (id TEXT PRIMARY KEY, session TEXT NOT NULL, title TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS library (id INTEGER PRIMARY KEY, layout TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, alias TEXT NOT NULL, favorite INTEGER NOT NULL);
@@ -120,7 +123,9 @@ public sealed class History : IDisposable
         }
         c.CommandText = "INSERT OR REPLACE INTO turns (id,target,session,folder,started,question,answer,state,model) VALUES ($id,$target,$session,$folder,$time,$q,$a,$state,$model);" +
             "INSERT OR REPLACE INTO turn_routes VALUES ($id,$source,$reviewer,$review_state,$actual);" +
-            (t.Write ? "INSERT OR IGNORE INTO write_turns VALUES ($id);" : "");
+            (t.Write ? "INSERT OR IGNORE INTO write_turns VALUES ($id);" : "") +
+            (t.SandboxShell ? "CREATE TABLE IF NOT EXISTS shell_turns (id TEXT PRIMARY KEY); INSERT OR IGNORE INTO shell_turns VALUES ($id);" : "") +
+            (t.FullAccess ? "CREATE TABLE IF NOT EXISTS full_access_turns (id TEXT PRIMARY KEY); INSERT OR IGNORE INTO full_access_turns VALUES ($id);" : "");
         c.Parameters.AddWithValue("$target", t.Target);
         c.Parameters.AddWithValue("$source", t.Source);
         c.Parameters.AddWithValue("$reviewer", t.Reviewer);
@@ -145,11 +150,25 @@ public sealed class History : IDisposable
         return true;
     }
 
-    public bool CanResume(string target, string session, string folder, bool write = false, string source = "")
+    string AccessFlags
+    {
+        get
+        {
+            using var check = db.CreateCommand();
+            check.CommandText = "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('shell_turns','full_access_turns')";
+            using var rows = check.ExecuteReader();
+            var tables = new HashSet<string>();
+            while (rows.Read()) tables.Add(rows.GetString(0));
+            string Flag(string table) => tables.Contains(table) ? $"EXISTS(SELECT 1 FROM {table} WHERE id=t.id)" : "0";
+            return Flag("shell_turns") + ", " + Flag("full_access_turns");
+        }
+    }
+
+    public bool CanResume(string target, string session, string folder, bool write = false, string source = "", bool sandboxShell = false, bool fullAccess = false)
     {
         using var c = db.CreateCommand();
-        c.CommandText = """
-            SELECT t.folder, w.id IS NOT NULL, r.source
+        c.CommandText = $"""
+            SELECT t.folder, w.id IS NOT NULL, r.source, {AccessFlags}
             FROM turns t
             LEFT JOIN turn_routes r ON r.id=t.id
             LEFT JOIN write_turns w ON w.id=t.id
@@ -163,6 +182,7 @@ public sealed class History : IDisposable
         while (rows.Read())
         {
             if (!folder.Equals(rows.GetString(0), comparison) || rows.GetBoolean(1) != write) return false;
+            if (rows.GetBoolean(3) != sandboxShell || rows.GetBoolean(4) != fullAccess) return false;
             if (rows.IsDBNull(2) || rows.GetString(2) != source) return false;
             found = true;
         }
@@ -196,6 +216,10 @@ public sealed class History : IDisposable
             DELETE FROM turn_origins;
             DELETE FROM turn_routes;
             DELETE FROM write_turns;
+            CREATE TABLE IF NOT EXISTS shell_turns (id TEXT PRIMARY KEY);
+            DELETE FROM shell_turns;
+            CREATE TABLE IF NOT EXISTS full_access_turns (id TEXT PRIMARY KEY);
+            DELETE FROM full_access_turns;
             DELETE FROM sessions;
             DELETE FROM library;
             DELETE FROM turns;
@@ -229,6 +253,12 @@ public sealed class History : IDisposable
               (id=$id OR (session<>'' AND session=$session)));
             DELETE FROM write_turns WHERE id IN (SELECT id FROM turns WHERE target=$target AND
               (id=$id OR (session<>'' AND session=$session)));
+            CREATE TABLE IF NOT EXISTS shell_turns (id TEXT PRIMARY KEY);
+            DELETE FROM shell_turns WHERE id IN (SELECT id FROM turns WHERE target=$target AND
+              (id=$id OR (session<>'' AND session=$session)));
+            CREATE TABLE IF NOT EXISTS full_access_turns (id TEXT PRIMARY KEY);
+            DELETE FROM full_access_turns WHERE id IN (SELECT id FROM turns WHERE target=$target AND
+              (id=$id OR (session<>'' AND session=$session)));
             DELETE FROM sessions WHERE key=$key;
             DELETE FROM turns WHERE target=$target AND
               (id=$id OR (session<>'' AND session=$session));
@@ -256,10 +286,10 @@ public sealed class History : IDisposable
     public List<Turn> Read()
     {
         using var c = db.CreateCommand();
-        c.CommandText = """
+        c.CommandText = $"""
             SELECT t.*, coalesce(s.alias,''), coalesce(s.favorite,0), w.id IS NOT NULL,
                    coalesce(r.source,''), coalesce(r.reviewer,''), coalesce(r.review_state,''), coalesce(r.actual_model,''),
-                   coalesce(o.session,''), coalesce(o.title,'')
+                   coalesce(o.session,''), coalesce(o.title,''), {AccessFlags}
             FROM turns t
             LEFT JOIN turn_routes r ON r.id=t.id
             LEFT JOIN turn_origins o ON o.id=t.id
@@ -273,7 +303,7 @@ public sealed class History : IDisposable
             list.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                 reader.GetInt64(4), reader.GetString(5), reader.GetString(6), reader.GetString(7), reader.GetString(8), reader.GetString(9), reader.GetBoolean(10), reader.GetBoolean(11),
                 reader.GetString(12), reader.GetString(13), reader.GetString(14), reader.GetString(15),
-                reader.GetString(16), reader.GetString(17)));
+                reader.GetString(16), reader.GetString(17), reader.GetBoolean(18), reader.GetBoolean(19)));
         return list;
     }
     public void Dispose() => db.Dispose();

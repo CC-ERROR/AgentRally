@@ -36,7 +36,7 @@
 ### 核心特性
 
 - **多助手双向协作** — 任选两位或全选三位助手（最多 6 个协作方向），支持按方向独立选择模型与管理技能文件。
-- **分级权限与独立回审** — 支持 `read-only`、`on-request`（默认）和 `workspace-write` 三档委派权限，以及一次独立回审（`review-once`）；Claude Code 默认只读，授权后可新建或编辑项目文件。
+- **分级权限与独立回审** — 支持 `read-only`、`on-request`（默认）、`workspace-write` 和 `full-access` 四档委派权限，以及一次独立回审（`review-once`）；Claude Code 默认只读，授权后可新建或编辑项目文件。
 - **桌面端向导与技能管理** — 提供首次引导向导、CLI 与模型自动检测、技能一键安装 / 重装 / 卸载，以及系统托盘驻留。
 - **本地记录与隐私优先** — 本地 SQLite 存储，按工作目录与原始对话自动分组，支持导出 Markdown、环境变量脱敏过滤以及单轮 `--no-save` 跳过记录。
 - **跨平台命令行** — Windows x64 提供含 .NET 运行时的免安装便携包；Linux 与 macOS 可单独构建 CLI 使用。
@@ -94,10 +94,13 @@
 
 ![选择助手角色](docs/guide-models.png)
 
-- 请单独[安装并登录 Claude Code CLI](https://code.claude.com/docs/en/setup)（Windows 请使用原生 `claude.exe`，并确保版本支持 `--safe-mode`）。
+- 请先[安装 Claude Code CLI](https://code.claude.com/docs/en/setup)（Windows 请使用支持 `--safe-mode` 的原生 `claude.exe`）。使用账号时，在 CLI 中登录即可。
+- 使用第三方 API 时，文件编辑模式支持用户级 `~/.claude/settings.json`（或 `CLAUDE_CONFIG_DIR` 下的同名文件）中 `env` 里的 `ANTHROPIC_BASE_URL` 和配套的 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`。地址需使用 HTTPS 或本机回环 HTTP。若进程已指定上述任一变量或 `CLAUDE_CODE_OAUTH_TOKEN`，请在进程环境里配齐连接信息。AgentRally 仅将选定的连接和模型配置传给 Claude 子进程，不从项目配置读取凭据。
 - 检测使用 `auth status` 与无提问的初始化请求；模型列表来自本机 CLI，检测不可用时可跟随默认值或手动输入模型 ID / 别名。
-- 委派开发时，在向导第 3 步 **委派权限** 或 **设置 → 协作设置** 将全局权限设为「按任务授权」，将 Claude Code 设为「允许修改文件」，并在每个发起方安装或更新一次 `ask-claude`。例如在 Codex 中输入：`$ask-claude 请在 README.md 中补充启动命令，只修改这个文件。`
-- 修改文件需要 Claude Code 2.1.314 或更高版本并支持受限参数。复核始终只读；Claude 可读取、新建和编辑项目文件，测试命令由发起方按授权执行。仅用于可信项目，运行项目脚本前请先检查改动。
+- 委派开发时，在向导第 3 步 **委派权限** 或 **设置 → 协作设置** 将全局权限设为「按任务授权」，将 Claude Code 设为「跟随全局」（默认仅编辑文件），并在每个发起方安装或更新一次 `ask-claude`。例如在 Codex 中输入：`$ask-claude 请在 README.md 中补充启动命令，只修改这个文件。`
+- 修改文件需要 Claude Code 2.1.314 或更高版本并支持受限参数。复核始终只读。未启用沙箱命令时，由发起方按授权执行测试。仅用于可信项目，运行项目脚本前请先检查改动。
+- **可选的 PowerShell 沙箱** — 在「协作设置」勾选「允许 Claude Code 在 Windows 沙箱内运行 PowerShell」，保存后在「技能管理」更新已有的 `ask-claude`，再开始新会话。仅适用于支持 [Windows 11 实验性沙箱接口](https://learn.microsoft.com/windows/win32/secauthz/createprocessinsandbox) 的 64 位系统，无需 WSL 或 Docker。只对可写任务提供 `mcp__agentrally__shell`（`writeMode: sandbox-shell`）。内置终端仍关闭，命令模式用 `--restricted` 和 `--strict-mcp-config` 加载专用工具，不使用会屏蔽该工具的 `--safe-mode`。
+- 命令及其子进程在 AppContainer 中运行，仅为本地项目目录额外授予读写权限，不授予网络能力。系统工具和系统允许的其他资源仍可能可读。每条命令限时 120 秒，最多返回 32 KiB 输出。依赖下载、用户缓存和目录链接可能不可用。缺少沙箱时只保留文件工具，启动失败时不会改用普通终端。可用 `dotnet run --project Checks -c Release -- --sandbox-test` 测试。
 
 ![按发起方管理技能](docs/guide-install.png)
 
@@ -112,6 +115,11 @@
 | 只读复核 | `read-only` | 拒绝所有写入请求 |
 | 按任务授权（默认） | `on-request` | 仅当发起方传入 `--write` 时请求修改；技能依据用户明确指令决定，不再弹窗二次确认 |
 | 允许工作区修改 | `workspace-write` | 默认允许写入；纯咨询需显式传入 `--read-only` |
+| 完全访问权限 | `full-access` | 跟随全局的助手可以在项目外读写文件、运行命令和访问网络，可能无需逐次确认。 |
+
+**高风险**　在「协作设置」选择「完全访问权限」并保存时，确认框会列出受影响的助手。设置对所有项目持续生效，可将单个助手限制为「只读复核」或「限于工作区权限」。切换后请新建会话，并在「技能管理」更新旧技能。只读请求、无项目对话和回审不会获得完全访问权限。
+
+完全访问模式使用 Codex 的 `danger-full-access`、Antigravity 的 `always-proceed`（关闭终端沙箱）或 Claude Code 的 [`bypassPermissions`](https://code.claude.com/docs/en/permission-modes)（原生命令，不经过 AgentRally 沙箱）。系统、组织和工具策略仍可限制操作。变更清单和写入互斥只覆盖项目范围，无法追踪或回滚所有外部改动。
 
 命令行调用示例（在项目目录下执行；切换读写权限时请新建会话）：
 
@@ -119,8 +127,11 @@
 agent-rally-cli ask antigravity --write --task "修改 README.md 的安装步骤并检查链接"
 ```
 
-- **独立回审（`NestedDelegation`）** — 默认为 `disabled`。开启 `review-once` 后，写入任务可追加 `--review` 或由执行方在回复末尾请求回审。默认使用 `--from` 指定的发起方发起一次独立只读会话（仅在明确指定第三方时使用 `--review --reviewer claude`）。无可用回审方时，显式请求会在写入前被拒绝。回审会消耗额外额度，与执行共用超时，不自动重试、返工或回滚。
-- **工具沙箱** — 修改时分别请求 [Codex 的 workspace-write](https://developers.openai.com/codex/noninteractive/) 或 [Antigravity 的 accept-edits 与终端沙箱](https://antigravity.google/docs/sandbox/)；只读时分别请求 `read-only` 与 `plan`。Windows 上无法确认进程安全环境支持时会阻止 Antigravity 修改。提示词中的文件范围属于任务约束而非逐文件隔离。
+- **无响应超时与停止** — 在「协作设置」可选 3、5、10、20 或 30 分钟，默认 5 分钟。任务没有总时长上限。执行和回审分别计时，收到助手回复、推理或工具进度后重新计时。普通日志和心跳不续时。长时间不报告进度的工具可能触发超时。可在已记录的进行中对话点击「停止任务」，或在启动任务的终端按 Ctrl+C。未记录的任务只能从终端停止。停止不会撤销文件修改。可解析的部分回复会标记为未完成。JSON 中的 `status` 区分 `completed`、`cancelled`、`timeout` 和 `network`，其他失败保留具体错误码。
+- **独立回审（`NestedDelegation`）** — 默认为 `disabled`。开启 `review-once` 后，写入任务可追加 `--review` 或由执行方在回复末尾请求回审。默认使用 `--from` 指定的发起方发起一次独立只读会话（仅在明确指定第三方时使用 `--review --reviewer claude`）。无可用回审方时，显式请求会在写入前被拒绝。回审会消耗额外额度，单独计算无响应时间，不自动重试、返工或回滚。
+- **工具沙箱** — 工作区修改时分别请求 [Codex 的 workspace-write](https://developers.openai.com/codex/noninteractive/) 或 [Antigravity 的 accept-edits 与终端沙箱](https://antigravity.google/docs/sandbox/)；只读时分别请求 `read-only` 与 `plan`。Windows 上无法确认进程安全环境支持时会阻止 Antigravity 的沙箱写入。提示词中的文件范围属于任务约束而非逐文件隔离。
+- **工作区范围** — 各 CLI 的沙箱可能允许读取工作区外的文件，或写入额外目录。例如，本机 Codex 的 `workspace-write` 允许写入系统临时目录。工作区变更清单只涵盖项目目录。
+- **Antigravity 命令审批** — 工作区修改任务通过会话级 `--settings` 设置 [`toolPermission` 为 `proceed-in-sandbox`](https://antigravity.google/docs/cli/reference/)，自动运行沙箱内获准的命令。只读任务和回审不传此设置。需要额外审批的命令仍可能被拒绝。
 - **并发与变更摘要** — 共享临时目录的 AgentRally 实例会对同一 Git 工作树或非 Git 目录做写入互斥（不限制外部编辑器）。`ReturnChangeSummary` 默认开启，按文件大小与修改时间对比（跳过 `.git` 与符号链接）；可在 JSON 输出中查看 `changes`、`access`、`review`，失败后请先检查工作区。
 
 ### 管理技能
@@ -135,7 +146,7 @@ agent-rally-cli ask antigravity --write --task "修改 README.md 的安装步骤
 
 ![外观设置](docs/settings.png)
 
-- **外观与常规** — 支持跟随系统 / 浅色 / 深色主题、字体字号、界面语言和刷新频率；新配置默认任务超时为 30 分钟。
+- **外观与常规** — 支持跟随系统 / 浅色 / 深色主题、字体字号、界面语言和刷新频率。
 - **模型检测** — 首页、向导与 **AI 连接** 会运行 CLI 查询版本、登录状态与模型列表（可能联网但不发送提问，登录结果缓存 5 分钟）。切换账号或确认新路径可信后点击 **重新检测**。首页和安装卡片上的模型选择立即保存，下次调用即生效，无需重装技能；单次 `--model ID` 优先级最高。
 - **保存设置** — 点击 **保存** 后，页面会短暂显示「已保存」。你可以在原位置继续编辑，或点击 **取消** 放弃上次保存后的修改并返回对话。
 - **AI 交流语言** — `settings.json` 的 `CommunicationLanguage` 默认为 `ui`（跟随界面），可选 `auto`（跟随用户提问）、`zh-CN`、`zh-TW`、`en`、`ja`、`ko` 或其他受支持语言代码，默认保留代码、命令、路径、标识符和引用日志原文（`PreserveTechnicalText`）。可用 `agent-rally-cli language --json` 查看生效配置，或单次追加 `--language en` 临时指定；直接传入的 `--task` 与已有历史不会自动翻译。

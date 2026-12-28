@@ -28,7 +28,7 @@ try {
     Copy-Item -LiteralPath LICENSE -Destination $bundle
     $files = @(
         'notices/WPF-UI.md','notices/WPF-UI.txt','notices/Toolkit.md','notices/Toolkit.txt',
-        'notices/README.md','notices/Apache-2.0.txt','notices/Microsoft.Data.Sqlite.txt')
+        'notices/README.md','notices/Markdig.txt','notices/Apache-2.0.txt','notices/Microsoft.Data.Sqlite.txt')
     foreach ($file in $files) {
         $dest = Join-Path $bundle $file
         New-Item -ItemType Directory -Path (Split-Path $dest) -Force | Out-Null

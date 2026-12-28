@@ -36,7 +36,7 @@
 ### Key Features
 
 - **Multi-Assistant Collaboration** — Pair any two or all three assistants (up to 6 directions) with managed skill files and per-direction model selection.
-- **Controlled Delegation & Review** — Choose `read-only`, `on-request` (default), or `workspace-write` access, plus optional one-shot independent review (`review-once`). Claude Code can review or, when authorized, create and edit project files.
+- **Controlled Delegation & Review** — Choose `read-only`, `on-request` (default), `workspace-write`, or `full-access` access, plus optional one-shot independent review (`review-once`). Claude Code can review or, when authorized, create and edit project files.
 - **Desktop App & Skill Manager** — Guided first-launch setup, live CLI/model detection, one-click skill install/reinstall/uninstall, and system tray support.
 - **Local-First History & Privacy** — Local SQLite history grouped by working directory and originating conversation, Markdown export, environment credential filtering, and per-turn `--no-save` opt-out.
 - **Cross-Platform CLI** — Self-contained Windows x64 portable desktop + CLI bundle, with standalone CLI builds for macOS and Linux.
@@ -94,10 +94,13 @@ Select Claude Code in step 1 of the guide or enable sending/receiving in **Setti
 
 ![Select assistant roles](docs/guide-models-en.png)
 
-- [Install Claude Code CLI](https://code.claude.com/docs/en/setup) and sign in separately (use native `claude.exe` on Windows, with a version supporting `--safe-mode`).
+- [Install Claude Code CLI](https://code.claude.com/docs/en/setup) and sign in through the CLI if using an account. On Windows, use native `claude.exe` with support for `--safe-mode`.
+- For third-party APIs, file edits support `ANTHROPIC_BASE_URL` paired with `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` in the `env` object of the user's `~/.claude/settings.json` (or the same file under `CLAUDE_CONFIG_DIR`). Use HTTPS or loopback HTTP. If the process already defines any of these variables or `CLAUDE_CODE_OAUTH_TOKEN`, configure the entire connection in the environment. AgentRally passes selected connection and model settings only to the Claude child process and ignores project credentials.
 - Discovery uses `auth status` and a prompt-free initialization request. Choices reflect local CLI metadata; use the CLI default or type a model ID/alias manually if discovery fails.
-- To delegate edits, set **Permissions → Global access → Per task** and **Claude Code → Allow file edits**, then install or update `ask-claude` once in each sending assistant. Example in Codex: `$ask-claude Update README.md to document the startup command. Only edit README.md.`
-- Edits require Claude Code 2.1.314 or later with restricted CLI flag support. Reviews remain read-only. The edit tool set allows reading, creating, and editing project files; the caller runs authorized tests. Use trusted projects only, and inspect changes before running project scripts.
+- To delegate edits, set **Permissions → Global access → Per task** and **Claude Code → Use global** (file edits only by default), then install or update `ask-claude` once in each sending assistant. Example in Codex: `$ask-claude Update README.md to document the startup command. Only edit README.md.`
+- Edits require Claude Code 2.1.314 or later with restricted CLI flag support. Reviews remain read-only. The caller runs authorized tests unless sandbox commands are enabled. Use trusted projects only, and inspect changes before running project scripts.
+- **Optional PowerShell sandbox** — Enable **Allow Claude Code to run PowerShell in a Windows sandbox** under Collaboration, save, update existing `ask-claude` skills and start a new session. Requires 64-bit Windows 11 with the [experimental sandbox API](https://learn.microsoft.com/windows/win32/secauthz/createprocessinsandbox). No WSL or Docker installation is needed. Writable tasks can use `mcp__agentrally__shell` (`writeMode: sandbox-shell`). Native shells stay disabled. This mode uses `--restricted` and `--strict-mcp-config` to load the dedicated server and omits `--safe-mode`, which blocks it.
+- Commands and children run in an AppContainer with only the local project granted additional read/write access and no network capabilities. System tools and resources permitted by Windows may remain readable. Each command has a 120-second limit and returns at most 32 KiB. Downloads, user caches and linked paths may be unavailable. Missing support leaves file tools only. Launch failures never fall back to an unrestricted shell. Test with `dotnet run --project Checks -c Release -- --sandbox-test`.
 
 ![Skills by sender](docs/guide-install-en.png)
 
@@ -112,6 +115,11 @@ Update existing skills in **Manage skills** once; subsequent changes in **Settin
 | `read-only` | Reject all edit requests. |
 | `on-request` (default) | Only `--write` requests edits. The caller interprets the user's explicit instruction; AgentRally does not prompt again. |
 | `workspace-write` | Permit edits by default. Pass `--read-only` for advice-only turns. |
+| `full-access` | Assistants using global access can edit external files, run commands and use the network without individual approval. |
+
+**High risk**  Select Full access under Collaboration and check the affected assistants in the confirmation dialog before saving. This applies across projects until changed. Cap individual assistants at Read only or Workspace access only. Update existing skills and start fresh sessions. Read-only requests, no-project chats and reviews never receive full access.
+
+AgentRally requests `danger-full-access` for Codex, `always-proceed` with terminal sandboxing off for Antigravity, and [`bypassPermissions`](https://code.claude.com/docs/en/permission-modes) with native shells for Claude Code. OS, organization and provider restrictions still apply. The project lock and change summary do not cover external changes. There is no automatic rollback.
 
 From a project folder, try:
 
@@ -121,8 +129,11 @@ agent-rally-cli ask antigravity --write --task "Update the installation steps in
 
 Start a fresh session when switching access modes.
 
-- **Independent review (`NestedDelegation`)** — Defaults to `disabled`. With `review-once`, pass `--review` on an edit or let the worker request a review. The default reviewer is the sender identified by `--from` (use `--review --reviewer claude` only when explicitly selecting Claude). Explicit requests require an available reviewer before editing. AgentRally starts one independent read-only session sharing the original task and a subset of changed paths when enabled. Review uses additional quota; one timeout covers both calls, with no automatic retries, rework, or rollback.
-- **Provider sandboxing** — Edits request [Codex workspace-write](https://developers.openai.com/codex/noninteractive/) or [Antigravity accept-edits with terminal sandboxing](https://antigravity.google/docs/sandbox/). Read-only tasks request `read-only` or `plan` respectively. Windows without detectable process security environment support blocks Antigravity edits. File scope in a prompt is advisory.
+- **Idle timeout and stop** — In Collaboration, choose 3, 5, 10, 20 or 30 minutes (default 5). Execution and review each start a fresh idle timer. Assistant output, reasoning events and tool progress reset it. Logs and heartbeats do not. There is no total runtime limit. Tools that report no progress can time out. Click **Stop task** on a running turn in history or press Ctrl+C in the launching terminal. Unsaved tasks require the terminal. Stopping keeps existing edits and marks any recoverable partial answer as incomplete. JSON `status` distinguishes `completed`, `cancelled`, `timeout` and `network`. Other failures retain their specific error codes.
+- **Independent review (`NestedDelegation`)** — Defaults to `disabled`. With `review-once`, pass `--review` on an edit or let the worker request a review. The default reviewer is the sender identified by `--from` (use `--review --reviewer claude` only when explicitly selecting Claude). Explicit requests require an available reviewer before editing. AgentRally starts one independent read-only session sharing the original task and a subset of changed paths when enabled. Review uses additional quota; each call tracks inactivity separately, with no automatic retries, rework, or rollback.
+- **Provider sandboxing** — Workspace edits request [Codex workspace-write](https://developers.openai.com/codex/noninteractive/) or [Antigravity accept-edits with terminal sandboxing](https://antigravity.google/docs/sandbox/). Read-only tasks request `read-only` or `plan` respectively. Windows without detectable process security environment support blocks sandboxed Antigravity edits. File scope in a prompt is advisory.
+- **Workspace scope** — Provider sandboxes may permit reads outside the project or writes to additional locations. For example, Codex `workspace-write` allowed writes in the system temp directory in our Windows test. The change list covers the project only.
+- **Antigravity command approval** — For workspace edits, AgentRally sets [`toolPermission` to `proceed-in-sandbox`](https://antigravity.google/docs/cli/reference/) via session-only `--settings`. Permitted sandboxed commands run automatically. Commands requiring further approval may still be denied. Read-only tasks and reviews omit this override.
 - **Concurrency & change summary** — AgentRally writers sharing a temp folder lock the same Git working tree or non-Git working directory (other apps can still edit files). `ReturnChangeSummary` defaults to `true` and compares size and modification time (excluding links and `.git`). Inspect `changes`, `access`, and `review` in JSON output, and check partial edits on failure.
 
 ### Managing Skills
@@ -138,7 +149,7 @@ Start a fresh session when switching access modes.
 ![Appearance settings](docs/settings-en.png)
 
 - **Saving settings** — Click **Save** to see a brief “Saved” message and keep your place on the page. Continue editing or click **Cancel** to discard unsaved changes since your last save and return to sessions.
-- **Appearance & General** — Choose system, light, or dark mode, font family and size, UI language, and refresh interval. Collaboration timeout defaults to 30 minutes for new profiles.
+- **Appearance & General** — Choose system, light, or dark mode, font family and size, UI language, and refresh interval.
 - **CLI & model discovery** — The home page, setup guide, and **Connections** run configured or detected CLIs to check versions, sign-in status, and available models (may go online without sending a prompt; signed-in results are cached for 5 minutes). Click **Detect again** after switching accounts or trusting a new path. Model selections on skill cards save immediately and apply on the next call without reinstalling skills. A one-off `--model ID` always wins.
 - **AI communication language** — `CommunicationLanguage` in `settings.json` defaults to `ui` (follow interface). Choose `auto` to match the user's question, a preset (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`), or another supported language code. By default, assistants are instructed to preserve code, commands, paths, identifiers, and quoted logs (`PreserveTechnicalText`). Run `agent-rally-cli language --json` to inspect the resolved settings, or pass `--language en` for a one-turn override. Direct `--task` input and saved history are never auto-translated.
 

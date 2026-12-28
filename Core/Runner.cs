@@ -128,6 +128,8 @@ public static class Runner
         info.WorkingDirectory = t.Folder;
         if (t.Write && (!settings.AllowsEdits(assistant) || review))
             throw new InvalidOperationException("Target is read-only.");
+        if (t.FullAccess != (t.Write && settings.FullAccess(assistant)))
+            throw new InvalidOperationException("Full access policy changed. Start a new session.");
         assistant.Configure(info, t, Prompt(t, settings), settings, review);
         return info;
     }
@@ -137,9 +139,13 @@ public static class Runner
         var language = Preferences.LanguageName(settings.ResolveLanguage());
         var preserve = settings.PreserveTechnicalText
             ? " Keep code, commands, file paths, identifiers and quoted logs verbatim." : "";
-        var access = t.Write
+        var access = t.FullAccess
+            ? "Full access task. Only perform the requested work. Access external files or network only as needed for this task. Preserve unrelated work. Do not change permissions, credentials or AgentRally settings, commit, publish or deploy. Report all changes including paths outside the project, commands and checks. "
+            : t.Write
             ? "Workspace edit request. Implement only the requested changes in this workspace. Preserve unrelated and uncommitted work. Do not edit permissions, credentials or AgentRally settings, commit, publish or deploy. Report changed paths, verification, limitations and pending work. " +
-              (Assistants.Get(t.Target).FileEditsOnly
+              (settings.UseShell(Assistants.Get(t.Target))
+                  ? "Use only mcp__agentrally__shell for PowerShell commands. It runs in a Windows AppContainer. If unavailable report it and never substitute another shell. "
+                  : Assistants.Get(t.Target).FileEditsOnly
                   ? "Only create or edit project files. No shell commands. Return suggested test commands for the caller to run. "
                   : "Run permitted tests. ")
             : "Read-only AgentRally request. Do not modify files or settings. ";
@@ -149,32 +155,68 @@ public static class Runner
             $"Use {language} for all questions, explanations and replies this turn.{preserve}\nAGENT_RALLY_TURN={t.Key}\n{t.Question}";
     }
 
-    internal static async Task<Turn> Run(Turn t, CancellationToken cancel, Preferences settings, bool review = false)
+    internal static async Task<Turn> Run(Turn t, CancellationToken userStop, Preferences settings, TimeProvider? clock, bool review = false)
     {
+        userStop.ThrowIfCancellationRequested();
         var exe = Find(t.Target, settings) ?? throw new FileNotFoundException($"Cannot find {t.Target} CLI. Run doctor.");
-        cancel.ThrowIfCancellationRequested();
         var info = Prepare(t, exe, settings, review);
         var adapter = Assistants.Get(t.Target);
-        if (t.Write) await adapter.CheckWriteAsync(exe, cancel);
-        cancel.ThrowIfCancellationRequested();
+        if (t.Write) await adapter.CheckWriteAsync(exe, userStop);
+        userStop.ThrowIfCancellationRequested();
         using var p = Process.Start(info) ?? throw new IOException("Could not start CLI.");
+        await using var idle = new IdleWatch(settings.IdleTimeoutMinutes, userStop, clock ?? TimeProvider.System);
+        var cancel = idle.Token;
+        var captured = new ProviderStream(t.Target);
+        var stdout = captured.Read(p.StandardOutput, idle);
         try
         {
-            var stdout = p.StandardOutput.ReadToEndAsync(cancel);
             var stderr = ReadBoundedAsync(p.StandardError, 32 * 1024, cancel);
             if (adapter.SupportsStdin) await p.StandardInput.WriteAsync(Prompt(t, settings).AsMemory(), cancel);
             p.StandardInput.Close();
             await p.WaitForExitAsync(cancel);
             var errText = await stderr;
-            var output = await stdout;
+            await stdout;
+            cancel.ThrowIfCancellationRequested();
+            var output = captured.Output;
             if (p.ExitCode != 0) throw adapter.CreateError(p.ExitCode, output, errText);
+            if (!captured.Complete && t.Target == "codex" && !captured.Failed)
+                throw new InvalidDataException("Codex stream ended before turn.completed.");
             var (id, answer) = adapter.Parse(output);
             if (t.Session.Length > 0 && t.Session != id) throw new InvalidDataException("Unexpected session ID.");
             return t with { Session = id, Answer = answer, ActualModel = adapter.ReportedModel(output), State = "已完成" };
         }
-        finally
+        catch (Exception ex)
         {
-            if (!p.HasExited) { p.Kill(true); await p.WaitForExitAsync(); }
+            if (!p.HasExited)
+            {
+                try { p.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (p.HasExited) { }
+                await p.WaitForExitAsync();
+            }
+            try { await stdout; }
+            catch (Exception readError) when (readError is IOException or OperationCanceledException) { }
+            Exception failure = userStop.IsCancellationRequested ? new OperationCanceledException(userStop)
+                : cancel.IsCancellationRequested ? new TimeoutException(settings.InterfaceLanguage() == "zh-CN"
+                    ? $"助手连续 {settings.IdleTimeoutMinutes} 分钟无进度，已停止。"
+                    : $"Stopped after {settings.IdleTimeoutMinutes} minutes without progress.") : ex;
+            // Only retain a verified assistant response, never raw protocol events or stderr.
+            var interrupted = captured.Output;
+            if (interrupted.Length > 0)
+            {
+                try
+                {
+                    var (id, answer) = adapter.Parse(interrupted);
+                    if (t.Session.Length == 0 || t.Session == id) failure.Data["partial"] = answer;
+                }
+                catch (InvalidDataException parseError)
+                {
+                    if (parseError.Data["partial"] is string text) failure.Data["partial"] = text;
+                }
+            }
+            else if (captured.Partial.Length > 0 && failure is not CliException { Code: "denied" })
+                failure.Data["partial"] = captured.Partial.ToString();
+            if (failure != ex) throw failure;
+            throw;
         }
     }
 

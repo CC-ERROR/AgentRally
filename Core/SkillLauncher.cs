@@ -115,7 +115,10 @@ public static class SkillLauncher
         var info = new ProcessStartInfo(registration.CliPath) { UseShellExecute = false };
         foreach (var arg in args) info.ArgumentList.Add(arg);
         using var process = Process.Start(info) ?? throw new IOException(Repair);
-        process.WaitForExit();
-        return process.ExitCode;
+        // The console also delivers Ctrl+C to the child. Let it persist the final state.
+        static void KeepWaiting(object? sender, ConsoleCancelEventArgs e) => e.Cancel = true;
+        Console.CancelKeyPress += KeepWaiting;
+        try { process.WaitForExit(); return process.ExitCode; }
+        finally { Console.CancelKeyPress -= KeepWaiting; }
     }
 }

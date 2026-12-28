@@ -55,8 +55,9 @@ public static partial class Replies
             return "model";
         if (ContainsAny(s, "permission denied", "access denied", "forbidden", "403", "denied", "sandbox"))
             return "denied";
-        if (ContainsAny(s, "timeout", "timed out", "econnrefused", "enotfound", "network", "connection reset", "502", "503", "504"))
+        if (ContainsAny(s, "econnrefused", "econnreset", "etimedout", "connection timed out", "connection timeout", "connect timeout", "dns lookup", "enotfound", "network", "connection reset", "502", "503", "504"))
             return "network";
+        if (ContainsAny(s, "timeout", "timed out", "deadline exceeded")) return "timeout";
         return "cli_error";
     }
 
@@ -75,7 +76,8 @@ public static partial class Replies
             "max_turns" => $"{provider} reached max turns: {detail}",
             "model" => $"{provider} model unavailable: {detail}",
             "denied" => $"{provider} permission denied: {detail}",
-            "network" => $"{provider} network/timeout error: {detail}",
+            "network" => $"{provider} network error: {detail}",
+            "timeout" => $"{provider} timed out: {detail}",
             _ => exitCode is int c ? $"{provider} CLI failed (exit code {c}): {detail}" : $"{provider} reported an error: {detail}"
         };
     }
@@ -255,7 +257,10 @@ public static partial class Replies
             {
                 case "error":
                 case "turn.failed":
-                    throw ProtocolError("Codex", ExtractMessageField(root));
+                    var failure = ProtocolError("Codex", ExtractMessageField(root));
+                    if (threadId != null && !string.IsNullOrWhiteSpace(answer))
+                        failure.Data["partial"] = answer;
+                    throw failure;
 
                 case "thread.started":
                     if (!TryGetString(root, "thread_id", out var id) || !IsValidUuid(id))
@@ -301,7 +306,12 @@ public static partial class Replies
                 detail = resp;
             if (string.IsNullOrWhiteSpace(detail) && !string.IsNullOrWhiteSpace(status))
                 detail = $"status={status}";
-            throw ProtocolError("Antigravity", detail);
+            var failure = ProtocolError("Antigravity", detail);
+            if (failure.Data["error_code"] is "timeout" or "network" &&
+                TryGetString(root, "response", out var fragment) && !string.IsNullOrWhiteSpace(fragment) &&
+                fragment != detail && !root.TryGetProperty("denied_actions", out _))
+                failure.Data["partial"] = fragment;
+            throw failure;
         }
 
         if (root.TryGetProperty("denied_actions", out var denied) &&

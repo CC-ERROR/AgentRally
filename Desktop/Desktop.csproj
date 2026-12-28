@@ -6,6 +6,7 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <ProjectReference Include="..\Cli\Cli.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\Core\Core.csproj" />
+    <ProjectReference Include="..\Markdown\Markdown.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

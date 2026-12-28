@@ -112,6 +112,16 @@ public partial class MainWindow
                     throw new IOException(error);
             }
             if (InGuide && section == GuideStart + 1) { ShowOptions(section + 1); return; }
+            if (draft.DelegationPermission == "full-access" &&
+                (current.DelegationPermission != "full-access" || Assistants.All.Any(a => draft.FullAccess(a) && !current.FullAccess(a))))
+            {
+                var names = string.Join(", ", Assistants.All.Where(draft.FullAccess).Select(a => a.Name));
+                if (names.Length == 0) names = L("暂无", "None");
+                var message = L($"完全访问将对所有项目持续生效。以下助手可直接运行命令、读写项目外的文件并访问网络，可能不再询问。\n\n{names}\n\n确认保存？",
+                    $"Full access applies to all projects until changed. These assistants may run commands, modify files outside the project and use the network without asking.\n\n{names}\n\nSave these permissions?");
+                if (MessageBox.Show(this, message, L("启用完全访问权限？", "Enable full access?"),
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            }
             if (draft.Storage != current.Storage)
             {
                 var directory = draft.DataDirectory();
@@ -226,9 +236,9 @@ public partial class MainWindow
         }
     }
 
-    void Row(string title, string hint, FrameworkElement control)
+    void Row(string title, string hint, FrameworkElement control, bool indent = false)
     {
-        var dock = new DockPanel();
+        var dock = new DockPanel { Margin = new(indent ? 20 : 0, 0, 0, 0) };
         DockPanel.SetDock(control, Dock.Right);
         control.VerticalAlignment = VerticalAlignment.Center;
         dock.Children.Add(control);

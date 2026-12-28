@@ -54,11 +54,33 @@ public partial class MainWindow
         Set("Link", "#175AB9", "#8FBDFE");
         Set("Warning", "#A33419", "#FFAA92");
         Set("Success", "#14783D", "#75D79A");
+        Set("CodeBg", "#F4F6F8", "#20232A");
+        Set("CodeHeader", "#EBEEF2", "#282C34");
+        Set("InlineCodeBg", "#EEF1F5", "#2A2E37");
+        Set("QuoteBg", "#F7F8FA", "#1E2127");
+        Set("QuoteBar", "#C5CCD6", "#4B5260");
+        Set("TableHeader", "#F2F4F7", "#242830");
+        Set("TableStripe", "#FAFBFD", "#1C1F25");
         Chrome.ApplicationTheme = theme;
         Chrome.ButtonsForeground = Paint("Ink");
         FontFamily = draft.Font.Length > 0 && Installed.Value.Contains(draft.Font)
             ? new FontFamily(draft.Font) : SystemFonts.MessageFontFamily;
     }
+
+    MarkdownTheme CurrentMarkdownTheme() => new(
+        Page: Paint("Page"),
+        Ink: Paint("Ink"),
+        Muted: Paint("Muted"),
+        Line: Paint("Line"),
+        Link: Paint("Link"),
+        Success: Paint("Success"),
+        CodeBackground: Paint("CodeBg"),
+        CodeHeader: Paint("CodeHeader"),
+        InlineCodeBackground: Paint("InlineCodeBg"),
+        QuoteBackground: Paint("QuoteBg"),
+        QuoteBar: Paint("QuoteBar"),
+        TableHeader: Paint("TableHeader"),
+        TableStripe: Paint("TableStripe"));
 
     void Keys(object sender, KeyEventArgs e)
     {

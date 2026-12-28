@@ -27,6 +27,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     IReadOnlyList<Turn> turns => vm.Turns;
     Turn? activeSession;
     bool buildingTree;
+    internal Action<Uri>? LinkOpener { get; set; }
+    internal Action<string>? FileDirectoryOpener { get; set; }
+    internal Func<string, bool>? ClipboardWriter { get; set; }
+    internal Func<string, AgentRally.Markdown.MdDocument>? MarkdownParser { get; set; }
     bool Chinese => draft.InterfaceLanguage() == "zh-CN";
     string L(string zh, string en) => Chinese ? zh : en;
     string State(string value) => Chinese ? value : value switch
@@ -34,6 +38,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         "已完成" => "Completed",
         "进行中" => "Running",
         "失败" => "Failed",
+        "已取消" => "Cancelled",
+        "已超时" => "Timed out",
+        "网络错误" => "Network error",
         _ => value
     };
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -189,29 +196,107 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         });
     }
 
-    void Message(string name, string text, bool question)
+    bool CopyMarkdownText(string text)
     {
-        if (!question) Label(name, "Ink", 14);
-        var box = new TextBox
+        if (ClipboardWriter != null) return ClipboardWriter(text);
+        try
         {
-            Text = text.TrimEnd('\r', '\n'),
-            IsReadOnly = true,
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = draft.TextSize,
-            IsReadOnlyCaretVisible = false,
-            Foreground = Paint("Ink"),
-            Padding = new(0)
-        };
-        TextBlock.SetLineHeight(box, draft.TextSize * 1.65);
+            Clipboard.SetText(text);
+            Status.Text = L("已复制到剪贴板", "Copied to clipboard");
+            return true;
+        }
+        catch
+        {
+            Status.Text = L("剪贴板忙，请重试", "Clipboard busy. Try again.");
+            return false;
+        }
+    }
+
+    void OpenMarkdownLink(Uri uri)
+    {
+        if (LinkOpener != null) LinkOpener(uri);
+        else MarkdownView.OpenExternalLink(uri, err => Status.Text = err);
+    }
+
+    void OpenMarkdownFileDirectory(string fullPath, string? projectRoot)
+    {
+        if (FileDirectoryOpener != null) FileDirectoryOpener(fullPath);
+        else MarkdownView.OpenContainingDirectory(fullPath, projectRoot, Chinese, err => Status.Text = err);
+    }
+
+    void Message(string name, string text, bool question, bool renderMarkdown = false, string? projectRoot = null)
+    {
+        var options = new MarkdownRenderOptions(
+            Theme: CurrentMarkdownTheme(),
+            FontFamily: FontFamily,
+            FontSize: draft.TextSize,
+            Chinese: Chinese,
+            CopyText: CopyMarkdownText,
+            OpenLink: OpenMarkdownLink,
+            Parse: MarkdownParser,
+            ProjectRoot: projectRoot,
+            OpenFileDirectory: path => OpenMarkdownFileDirectory(path, projectRoot));
+
+        if (!question) Label(name, "Ink", 14);
+        if (question || !renderMarkdown)
+        {
+            Body.Children.Add(new Border
+            {
+                Child = MarkdownView.CreatePlainText(text, options),
+                Background = question ? Paint("Bubble") : Brushes.Transparent,
+                CornerRadius = new(17),
+                Padding = question ? new(16, 10, 16, 10) : new(0),
+                Margin = question ? new(58, 6, 0, 17) : new(0, 0, 0, 22),
+                HorizontalAlignment = question ? HorizontalAlignment.Right : HorizontalAlignment.Stretch
+            });
+            return;
+        }
+
+        var result = MarkdownView.Render(text, options);
         Body.Children.Add(new Border
         {
-            Child = box,
-            Background = question ? Paint("Bubble") : Brushes.Transparent,
-            CornerRadius = new(17),
-            Padding = question ? new(16, 10, 16, 10) : new(0),
-            Margin = question ? new(58, 6, 0, 17) : new(0, 0, 0, 22),
-            HorizontalAlignment = question ? HorizontalAlignment.Right : HorizontalAlignment.Stretch
+            Tag = "AnswerContent",
+            Child = result.Element,
+            Background = Brushes.Transparent,
+            Margin = new(0, 0, 0, 22),
+            HorizontalAlignment = HorizontalAlignment.Stretch
         });
+    }
+
+    readonly HashSet<string> stopping = new();
+
+    void AddStopButton(string key)
+    {
+        var button = new Button
+        {
+            Content = L("停止任务", "Stop task"), HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 5, 0, 5), IsEnabled = !stopping.Contains(key),
+            ToolTip = L("停止本轮执行或回审，保留已写入的文件。", "Stop this turn or review. Keep existing edits.")
+        };
+        button.Click += async (_, _) =>
+        {
+            if (!stopping.Add(key)) return;
+            button.IsEnabled = false;
+            try
+            {
+                var accepted = await TaskStop.Request(key);
+                if (!button.IsLoaded) return;
+                button.Content = accepted ? L("正在停止…", "Stopping…") : L("未连接，重试停止", "Unavailable. Retry stop");
+                button.IsEnabled = !accepted;
+                if (accepted)
+                {
+                    // Manual-refresh profiles also need the final history update after cleanup.
+                    for (int i = 0; i < 10 && button.IsLoaded; i++)
+                    {
+                        await Task.Delay(300);
+                        if (button.IsLoaded) Reload(false);
+                    }
+                }
+                else Reload(false);
+            }
+            finally { stopping.Remove(key); }
+        };
+        Body.Children.Add(button);
     }
 
     void Draw(Turn? t)
@@ -239,10 +324,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (row.ReviewState.Length > 0)
                 Label(L("回审 · ", "Review · ") + (row.Reviewer == "" ? "" : Assistants.Display(row.Reviewer) + " · ") +
                     (row.ReviewState switch { "completed" => L("已完成", "Completed"), "failed" => L("失败", "Failed"), _ => L("未执行", "Skipped") }));
-            Label($"{row.Time}     /     {State(row.State)}     {(row.Access == "file-edit" ? L("文件编辑", "File edit") : row.Write ? L("工作区修改", "Workspace edit") : L("只读复核", "Read only"))}     {(row.ActualModel == "" ? row.Model : row.ActualModel)}");
+            var access = row.Access switch
+            {
+                "sandbox-shell" => L("文件编辑及沙箱命令", "File edits and sandbox commands"),
+                "full-access" => L("完全访问权限", "Full access"),
+                "file-edit" => L("文件编辑", "File edit"),
+                "workspace-write" => L("工作区修改", "Workspace edit"),
+                _ => L("只读复核", "Read only")
+            };
+            Label($"{row.Time}     /     {State(row.State)}     {access}     {(row.ActualModel == "" ? row.Model : row.ActualModel)}");
+            if (row.State == "进行中") AddStopButton(row.Key);
             Message(L("提问", "Request"), row.Question, true);
-            Message(Assistants.Display(row.Target), row.Answer.Length > 0 ? row.Answer :
-                row.State == "进行中" ? L("等待回复…", "Waiting for a reply…") : L("未找到最终回复", "No final response"), false);
+            bool hasAnswer = !string.IsNullOrWhiteSpace(row.Answer);
+            Message(Assistants.Display(row.Target), hasAnswer ? row.Answer :
+                row.State == "进行中" ? L("等待回复…", "Waiting for a reply…") : L("未找到最终回复", "No final response"),
+                question: false, renderMarkdown: hasAnswer, projectRoot: row.Folder);
         }
     }
 

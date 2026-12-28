@@ -4,6 +4,7 @@ using System.Text.Json;
 
 Console.OutputEncoding = new UTF8Encoding(false);
 Console.InputEncoding = new UTF8Encoding(false);
+if (args is ["sandbox-stdio", var encodedRoot]) return ShellServer.Run(encodedRoot);
 if (args.Length == 0 || args[0] == "--help")
 {
     Console.WriteLine($"""
@@ -141,30 +142,50 @@ try
     var dir = settings.DataDirectory();
     using var db = save ? new History(dir) : null;
     var session = "";
+    var sandboxShell = write && settings.UseShell(adapter);
+    var fullAccess = write && settings.FullAccess(adapter);
+    if (fullAccess) Console.Error.WriteLine("AgentRally: FULL ACCESS. Commands may access files outside this project and the network.");
     if (options.TryGetValue("--resume", out var id))
     {
         if (!adapter.CanResume || !adapter.ValidSession(id)) throw new ArgumentException("Invalid session ID.");
         session = id;
         using var previous = !save && File.Exists(Path.Combine(dir, "AgentRally.db")) ? new History(dir, true) : null;
-        if ((db ?? previous)?.CanResume(args[1], session, folder, write, source) != true)
+        if ((db ?? previous)?.CanResume(args[1], session, folder, write, source, sandboxShell, fullAccess) != true)
             throw new ArgumentException("Resume requires a previously saved session with the original target, caller, directory and access mode.");
     }
     var turn = new Turn(Guid.NewGuid().ToString(), args[1], session, folder,
         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), q, "", "进行中", model, Write: write, Source: source, Reviewer: reviewer,
-        SourceSessionId: origin, SourceSessionTitle: originTitle);
+        SourceSessionId: origin, SourceSessionTitle: originTitle, SandboxShell: sandboxShell, FullAccess: fullAccess);
     if (save) Console.Error.WriteLine("AgentRally: saving plaintext history locally. Use --no-save to skip a turn.");
-    db?.Save(turn);
-    if (!json) Console.WriteLine($"AGENT_RALLY_TURN={turn.Key}");
-    using var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(settings.TimeoutMinutes));
-    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
-    var result = await Delegation.Execute(turn, settings with { AutoSave = save }, review, cancel.Token);
-    turn = result.Turn;
-    save = db?.Save(turn, requireExisting: true) == true;
+    using var userStop = new CancellationTokenSource();
+    using var finished = new CancellationTokenSource();
+    void Stop(object? sender, ConsoleCancelEventArgs e)
+    {
+        e.Cancel = true;
+        try { userStop.Cancel(); } catch (ObjectDisposedException) { }
+    }
+    Console.CancelKeyPress += Stop;
+    var listener = save ? TaskStop.Listen(turn.Key, userStop, finished.Token) : Task.CompletedTask;
+    Delegation result;
+    try
+    {
+        db?.Save(turn);
+        if (!json) Console.WriteLine($"AGENT_RALLY_TURN={turn.Key}");
+        result = await Delegation.Execute(turn, settings with { AutoSave = save }, review, userStop.Token);
+        turn = result.Turn;
+        save = db?.Save(turn, requireExisting: true) == true;
+    }
+    finally
+    {
+        Console.CancelKeyPress -= Stop;
+        finished.Cancel();
+        await listener;
+    }
     if (result.Error != null)
     {
         Console.Error.WriteLine(json ? JsonSerializer.Serialize(new
         {
-            error = result.Error, error_code = result.ErrorCode, turn_id = turn.Key, answer = turn.Answer, changes = result.Changes, review = result.Review, reviewer = turn.Reviewer, source = turn.Source, saved = save
+            error = result.Error, error_code = result.ErrorCode, status = result.ErrorCode ?? "failed", turn_id = turn.Key, answer = turn.Answer, changes = result.Changes, review = result.Review, reviewer = turn.Reviewer, source = turn.Source, saved = save
         }) : turn.Answer);
         return 1;
     }
@@ -172,7 +193,7 @@ try
     {
         Console.WriteLine(JsonSerializer.Serialize(new
         {
-            turn_id = turn.Key, session_id = turn.Session, answer = turn.Answer, saved = save,
+            status = "completed", turn_id = turn.Key, session_id = turn.Session, answer = turn.Answer, saved = save,
             access = turn.Access, changes = result.Changes, review = result.Review,
             source = turn.Source, source_session_id = turn.SourceSessionId, target = turn.Target, reviewer = turn.Reviewer, model = turn.Model, actual_model = turn.ActualModel
         }));

@@ -13,6 +13,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Checks", "Checks\Checks.csp
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Smoke", "Smoke\Smoke.csproj", "{0A77E0A5-7761-481E-BAC9-8AB3B8D971F8}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Markdown", "Markdown\Markdown.csproj", "{7F3A1E62-9D48-4C1B-B60A-5E2C8F91D3A4}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -42,5 +44,9 @@ Global
 		{0A77E0A5-7761-481E-BAC9-8AB3B8D971F8}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{0A77E0A5-7761-481E-BAC9-8AB3B8D971F8}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{0A77E0A5-7761-481E-BAC9-8AB3B8D971F8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7F3A1E62-9D48-4C1B-B60A-5E2C8F91D3A4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7F3A1E62-9D48-4C1B-B60A-5E2C8F91D3A4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7F3A1E62-9D48-4C1B-B60A-5E2C8F91D3A4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7F3A1E62-9D48-4C1B-B60A-5E2C8F91D3A4}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

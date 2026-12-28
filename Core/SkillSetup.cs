@@ -61,7 +61,7 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
             .Replace("{{entryDir}}", Path.GetDirectoryName(Executable)).Replace("{{name}}", spec.Name).Replace("{{host}}", Host)
             .Replace("{{manual}}", Assistants.Get(Source).ExplicitInvocationOnly ? "disable-model-invocation: true\n" : "")
             .Replace("{{limit}}", spec.FileEditsOnly
-                ? "仅当 writeMode 为 file-edit 且本轮获准修改时，才可委派项目文件的新建和编辑。不能运行终端命令。由发起方按授权执行测试并说明未验证项。\nDelegate project file edits only when writeMode is file-edit and the task is authorized. No shell. Run permitted tests as the caller and report unverified work.\n" : "")
+                ? "获准修改时，file-edit 仅允许文件编辑，sandbox-shell 另可使用 mcp__agentrally__shell 运行沙箱命令，full-access 可直接运行命令。\nWhen authorized, if writeMode is file-edit delegate file edits only. If sandbox-shell, allow commands only via mcp__agentrally__shell. Full-access tasks can run native commands.\n" : "")
             .Replace("\nagent-rally-cli ", "\n" + PowerShellCommand)
             .Replace("{{bash}}", "Bash 等效命令 / Bash equivalents (pipe UTF-8 stdin)\n" +
                 $"~~~bash\n{bash} language --json\n# No project / 无项目\n{bash} ask {Target} --from {Source} --no-project --task - --read-only --json\n# Verified project only / 仅在已确认的项目中\n{bash} ask {Target} --from {Source} --cwd \"$PWD\" --task - --read-only --json\n~~~");
