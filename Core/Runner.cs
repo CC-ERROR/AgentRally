@@ -102,17 +102,20 @@ public static class Runner
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        var adapter = target.Length > 0 && AgentRegistry.TryGet(target, out var a) ? a : null;
         foreach (var key in info.Environment.Keys.ToArray())
             if (PrivateVariables.Contains(key) ||
                 key.Equals("ANTIGRAVITY_CONVERSATION_ID", StringComparison.OrdinalIgnoreCase) ||
                 key.Equals("CLAUDE_CODE_SESSION_ID", StringComparison.OrdinalIgnoreCase) ||
                 key.Equals("CLAUDECODE", StringComparison.OrdinalIgnoreCase) || key.Equals("AGENT_RALLY_CLIENT", StringComparison.OrdinalIgnoreCase) ||
-                (target != "claude" && (key.StartsWith("ANTHROPIC_", StringComparison.OrdinalIgnoreCase) ||
-                 key.StartsWith("CLAUDE_", StringComparison.OrdinalIgnoreCase))) ||
-                (target != "antigravity" && (key.StartsWith("GEMINI_", StringComparison.OrdinalIgnoreCase) || key.Equals("GOOGLE_API_KEY", StringComparison.OrdinalIgnoreCase))) ||
-                key.StartsWith("CODEX_", StringComparison.OrdinalIgnoreCase) ||
-                key.StartsWith("OPENAI_", StringComparison.OrdinalIgnoreCase) ||
-                key.StartsWith("CHATGPT_", StringComparison.OrdinalIgnoreCase))
+                (adapter != null ? adapter.ShouldStripEnvironmentVariable(key)
+                    : key.StartsWith("ANTHROPIC_", StringComparison.OrdinalIgnoreCase) ||
+                      key.StartsWith("CLAUDE_", StringComparison.OrdinalIgnoreCase) ||
+                      key.StartsWith("GEMINI_", StringComparison.OrdinalIgnoreCase) ||
+                      key.Equals("GOOGLE_API_KEY", StringComparison.OrdinalIgnoreCase) ||
+                      key.StartsWith("CODEX_", StringComparison.OrdinalIgnoreCase) ||
+                      key.StartsWith("OPENAI_", StringComparison.OrdinalIgnoreCase) ||
+                      key.StartsWith("CHATGPT_", StringComparison.OrdinalIgnoreCase)))
                 info.Environment.Remove(key);
         info.Environment["AGENT_RALLY_DEPTH"] = "1";
         return info;
@@ -166,7 +169,7 @@ public static class Runner
         using var p = Process.Start(info) ?? throw new IOException("Could not start CLI.");
         await using var idle = new IdleWatch(settings.IdleTimeoutMinutes, userStop, clock ?? TimeProvider.System);
         var cancel = idle.Token;
-        var captured = new ProviderStream(t.Target);
+        var captured = new ProviderStream(adapter.CreateStreamParser());
         var stdout = captured.Read(p.StandardOutput, idle);
         try
         {
@@ -179,8 +182,8 @@ public static class Runner
             cancel.ThrowIfCancellationRequested();
             var output = captured.Output;
             if (p.ExitCode != 0) throw adapter.CreateError(p.ExitCode, output, errText);
-            if (!captured.Complete && t.Target == "codex" && !captured.Failed)
-                throw new InvalidDataException("Codex stream ended before turn.completed.");
+            if (!captured.Complete && captured.RequiresCompletionSignal && !captured.Failed)
+                throw new InvalidDataException($"{adapter.Name} stream ended before completion.");
             var (id, answer) = adapter.Parse(output);
             if (t.Session.Length > 0 && t.Session != id) throw new InvalidDataException("Unexpected session ID.");
             return t with { Session = id, Answer = answer, ActualModel = adapter.ReportedModel(output), State = "已完成" };
@@ -213,8 +216,8 @@ public static class Runner
                     if (parseError.Data["partial"] is string text) failure.Data["partial"] = text;
                 }
             }
-            else if (captured.Partial.Length > 0 && failure is not CliException { Code: "denied" })
-                failure.Data["partial"] = captured.Partial.ToString();
+            else if (captured.PartialText.Length > 0 && failure is not CliException { Code: "denied" })
+                failure.Data["partial"] = captured.PartialText;
             if (failure != ex) throw failure;
             throw;
         }

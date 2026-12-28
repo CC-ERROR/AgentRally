@@ -9,8 +9,12 @@ namespace Desktop;
 
 public sealed class WorkspaceViewModel : ObservableObject
 {
-    public IReadOnlyList<Turn> Turns { get; private set; } = [];
+    public IReadOnlyList<SessionSummary> Summaries { get; private set; } = [];
+    public FilterFacets Facets { get; private set; } = new([], [], []);
     public IReadOnlyList<Turn> Sessions { get; private set; } = [];
+    public IReadOnlyDictionary<string, string> SearchHits { get; private set; } = new Dictionary<string, string>();
+    public int TotalTurns { get; private set; }
+    public int PageSize { get; set; } = 30;
     public Preferences Saved { get; private set; } = new();
     private Preferences draft = new();
     public Preferences Draft { get => draft; set => SetProperty(ref draft, value); }
@@ -180,7 +184,7 @@ public sealed class WorkspaceViewModel : ObservableObject
             System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(header[24..]));
     }
 
-    internal ConversationTree Tree { get; private set; } = new([], new(), true);
+    internal ConversationTree Tree { get; private set; } = new(Array.Empty<SessionSummary>(), new(), true);
 
     internal void StoreLayout(IReadOnlyList<Turn>? remove = null, int? expected = null)
     {
@@ -193,12 +197,14 @@ public sealed class WorkspaceViewModel : ObservableObject
         revision++;
     }
 
-    record Snapshot(List<Turn> Turns, string Layout, ConversationTree Tree);
-    static Snapshot BuildSnapshot(List<Turn> data, string layout, bool chinese)
+    record Snapshot(List<SessionSummary> Summaries, FilterFacets Facets, string Layout, ConversationTree Tree, int TotalTurns);
+    static Snapshot BuildSnapshot(List<SessionSummary> data, FilterFacets facets, string layout, bool chinese)
     {
         var tree = new ConversationTree(data, layout == "" ? new() : JsonSerializer.Deserialize<LibraryLayout>(layout)!, chinese);
-        return new(data, layout, tree);
+        return new(data, facets, layout, tree, data.Sum(s => s.TurnCount));
     }
+
+    public event Action? DataInvalidated;
 
     void Apply(Snapshot snapshot, DatabaseStamp? stamp)
     {
@@ -206,16 +212,31 @@ public sealed class WorkspaceViewModel : ObservableObject
         lastRead = stamp;
         Tree = snapshot.Tree;
         savedLayout = snapshot.Layout;
-        Turns = snapshot.Turns;
+        Summaries = snapshot.Summaries;
+        Facets = snapshot.Facets;
+        TotalTurns = snapshot.TotalTurns;
+        DataInvalidated?.Invoke();
         Filter();
     }
+
+    public int SessionTurnCount(string group) => Tree.TurnCount(group);
+    public bool SessionHasRunning(string group) => Tree.IsRunning(group);
+
+    public TurnPage LoadSessionPage(Turn session, long? beforeStarted = null, string? beforeKey = null) =>
+        History.ReadExistingSessionPage(Saved.DataDirectory(), session.Target, session.Session, session.Key, PageSize, beforeStarted, beforeKey);
+
+    public TurnPage LoadSessionToTurn(Turn session, string targetTurnKey) =>
+        History.ReadExistingSessionToTurn(Saved.DataDirectory(), session.Target, session.Session, session.Key, targetTurnKey, PageSize);
+
+    public List<Turn> LoadFullSession(Turn session) =>
+        History.ReadExistingSession(Saved.DataDirectory(), session);
 
     public void Refresh()
     {
         var directory = Saved.DataDirectory();
         var stamp = Stamp(directory);
-        var data = History.ReadExisting(directory, out var layout);
-        Apply(BuildSnapshot(data, layout, Saved.InterfaceLanguage() == "zh-CN"), stamp);
+        var data = History.ReadExistingSummaries(directory, out var layout, out var facets);
+        Apply(BuildSnapshot(data, facets, layout, Saved.InterfaceLanguage() == "zh-CN"), stamp);
     }
 
     internal async Task<bool> PollAsync()
@@ -228,7 +249,7 @@ public sealed class WorkspaceViewModel : ObservableObject
             var chinese = Saved.InterfaceLanguage() == "zh-CN";
             var generation = revision;
             var previous = lastRead;
-            var turns = Turns;
+            var previousSummaries = Summaries;
             var layout = savedLayout;
             var result = await Task.Run(() =>
             {
@@ -236,8 +257,10 @@ public sealed class WorkspaceViewModel : ObservableObject
                 Snapshot? next = null;
                 if (stamp == null || stamp != previous)
                 {
-                    var data = History.ReadExisting(directory, out var json);
-                    if (layout != json || !data.SequenceEqual(turns)) next = BuildSnapshot(data, json, chinese);
+                    var data = History.ReadExistingSummaries(directory, out var json, out var facets);
+                    // When stamp changed, the DB file was modified (possibly an answer-only update).
+                    if (stamp != null || layout != json || !data.SequenceEqual(previousSummaries))
+                        next = BuildSnapshot(data, facets, json, chinese);
                 }
                 return (stamp, next);
             });
@@ -254,14 +277,14 @@ public sealed class WorkspaceViewModel : ObservableObject
     public string Sender { get; private set; } = "";
     public string Recipient { get; private set; } = "";
     public string Model { get; private set; } = "";
-    public bool? Editing { get; private set; }
-    public int FilterCount => (Sender != "" ? 1 : 0) + (Recipient != "" ? 1 : 0) + (Model != "" ? 1 : 0) + (Editing.HasValue ? 1 : 0);
-    public void Limit(string sender = "", string recipient = "", string model = "", bool? editing = null)
+    public string Access { get; private set; } = "";
+    public int FilterCount => (Sender != "" ? 1 : 0) + (Recipient != "" ? 1 : 0) + (Model != "" ? 1 : 0) + (Access != "" ? 1 : 0);
+    public void Limit(string sender = "", string recipient = "", string model = "", string access = "")
     {
         Sender = sender;
         Recipient = recipient;
         Model = model;
-        Editing = editing;
+        Access = access;
         Filter();
     }
 
@@ -269,17 +292,32 @@ public sealed class WorkspaceViewModel : ObservableObject
     void Filter()
     {
         string q = Query.Trim();
-        var matched = Turns.Where(t =>
-            (Sender == "" || Sender == t.Source) && (Recipient == "" || Recipient == t.Target) &&
-            (Model == "" || Model == t.Model || Model == t.ActualModel) && (Editing == null || Editing == t.Write) &&
-            (q.Length == 0 ||
-            t.Alias.Contains(q, StringComparison.OrdinalIgnoreCase) || t.Question.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-            t.Answer.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-            t.Model.Contains(q, StringComparison.OrdinalIgnoreCase) || t.ActualModel.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-            t.Reviewer.Contains(q, StringComparison.OrdinalIgnoreCase) || t.Route.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-            t.SourceSessionId.Contains(q, StringComparison.OrdinalIgnoreCase) || Tree.Matches(t, q) ||
-            t.Session.Contains(q, StringComparison.OrdinalIgnoreCase)))
-            .Select(t => t.Group).ToHashSet();
+        if (q.Length == 0 && FilterCount == 0)
+        {
+            SearchHits = new Dictionary<string, string>();
+            Sessions = Tree.All;
+            OnPropertyChanged(nameof(Sessions));
+            Filtered?.Invoke();
+            return;
+        }
+
+        var directory = Saved.DataDirectory();
+        var hits = History.SearchExistingGroups(directory, q, Sender, Recipient, Model, Access);
+        var matched = new HashSet<string>(hits.Keys, StringComparer.Ordinal);
+        if (q.Length > 0)
+        {
+            HashSet<string>? facetAllowed = FilterCount > 0
+                ? History.SearchExistingGroups(directory, "", Sender, Recipient, Model, Access).Keys.ToHashSet(StringComparer.Ordinal)
+                : null;
+            foreach (var t in Tree.All)
+            {
+                if (matched.Contains(t.Group)) continue;
+                if (facetAllowed != null && !facetAllowed.Contains(t.Group)) continue;
+                if (Tree.Matches(t, q) || t.Route.Contains(q, StringComparison.OrdinalIgnoreCase))
+                    matched.Add(t.Group);
+            }
+        }
+        SearchHits = q.Length > 0 ? hits : new Dictionary<string, string>();
         Sessions = Tree.All.Where(t => matched.Contains(t.Group)).ToArray();
         OnPropertyChanged(nameof(Sessions));
         Filtered?.Invoke();

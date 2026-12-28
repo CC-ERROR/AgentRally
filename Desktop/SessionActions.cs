@@ -75,7 +75,7 @@ public partial class MainWindow
             Add(row.Expanded ? L("折叠", "Collapse") : L("展开", "Expand"), Glyph.Folder24, () => ToggleBranch(row), !Filtering);
             return menu;
         }
-        bool idle = !vm.Tree.Members(row).Any(t => t.State == "进行中");
+        bool idle = !vm.Tree.Members(row).Any(t => vm.SessionHasRunning(t.Group));
         if (row.Kind == RowType.Folder)
         {
             var folder = vm.Tree.Folders[row.Key];
@@ -90,26 +90,25 @@ public partial class MainWindow
         Separator();
         if (row.Item is { } item)
         {
-            var rows = turns.Where(t => t.Group == item.Group).Reverse().ToArray();
             var copy = Add(L("复制", "Copy"), Glyph.Copy24);
             Add(L("复制对话链接", "Copy conversation link"), Glyph.Link24, () => CopyText(item.SessionLink), item.SessionLink != "", copy);
             Add(L("复制原始对话链接", "Copy source link"), Glyph.Link24, () => CopyText(item.SourceLink), item.SourceLink != "", copy);
             Add(L("复制纯 ID", "Copy ID only"), Glyph.Copy24, () => CopyText(item.Session), item.Session != "", copy);
-            Add(L("复制为 Markdown", "Copy as Markdown"), Glyph.Document24, () => CopyText(History.Markdown(item, rows)), true, copy);
+            Add(L("复制为 Markdown", "Copy as Markdown"), Glyph.Document24, () => CopyText(History.Markdown(item, vm.LoadFullSession(item))), true, copy);
             Add(L("复制全部对话内容", "Copy full conversation"), Glyph.Chat24, () =>
-                CopyText(string.Join("\n\n", rows.Select(t => $"{(t.Source == "" ? L("提问", "Request") : Assistants.Display(t.Source))}\n{t.Question.TrimEnd()}\n\n{Assistants.Display(t.Target)}\n{t.Answer.TrimEnd()}"))), true, copy);
+                CopyText(string.Join("\n\n", vm.LoadFullSession(item).Select(t => $"{(t.Source == "" ? L("提问", "Request") : Assistants.Display(t.Source))}\n{t.Question.TrimEnd()}\n\n{Assistants.Display(t.Target)}\n{t.Answer.TrimEnd()}"))), true, copy);
             Add(L("复制工作目录", "Copy working directory"), Glyph.Folder24, () => CopyText(item.Folder), item.Folder != "", copy);
             Add(L("导出 Markdown…", "Export Markdown…"), Glyph.Save24, () =>
             {
                 var save = new SaveFileDialog { Filter = "Markdown (*.md)|*.md", FileName = "AgentRally-" + item.Time.Replace('/', '-').Replace(':', '-') + ".md" };
                 if (save.ShowDialog(this) != true) return;
-                File.WriteAllText(save.FileName, History.Markdown(item, rows));
+                File.WriteAllText(save.FileName, History.Markdown(item, vm.LoadFullSession(item)));
                 Status.Text = L("已导出", "Exported");
             });
             Add(L("打开工作目录", "Open working directory"), Glyph.FolderOpen24, () =>
             {
-                if (Directory.Exists(item.Folder) && Path.IsPathFullyQualified(item.Folder))
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(item.Folder) { UseShellExecute = true });
+                if (FileDirectoryOpener != null) FileDirectoryOpener(item.Folder);
+                else MarkdownView.OpenDirectory(item.Folder, Chinese, err => Status.Text = err);
             }, Directory.Exists(item.Folder));
         }
         else if (row.Kind == RowType.Origin)
@@ -219,7 +218,7 @@ public partial class MainWindow
 
     void Rename(LibraryRow row)
     {
-        if (row.Kind == RowType.Pinned || row.Key == ConversationTree.Inbox || row.Item?.State == "进行中") return;
+        if (row.Kind == RowType.Pinned || row.Key == ConversationTree.Inbox || (row.Item != null && vm.SessionHasRunning(row.Item.Group))) return;
         var value = row.Kind == RowType.Folder ? vm.Tree.Folders[row.Key].Name : row.Item?.Title ?? row.Title;
         if (AskName(L("重命名", "Rename"), value) is not string name) return;
         if (row.Item is { } item) UpdateSession(item, name, item.Favorite);
@@ -240,16 +239,15 @@ public partial class MainWindow
             return;
         }
         var members = vm.Tree.Members(row);
-        var keys = members.Select(t => t.Group).ToHashSet();
-        var rows = turns.Where(t => keys.Contains(t.Group)).ToArray();
-        var message = L($"永久删除「{row.Title}」在此文件夹下的 {members.Length} 个本地会话，共 {rows.Length} 轮问答？包含筛选隐藏的记录。此操作无法撤销，不影响原服务记录。",
-            $"Permanently delete “{row.Title}” in this folder, including filtered entries? {members.Length} local conversations, {rows.Length} turns. This cannot be undone. Provider history is unaffected.");
-        if (rows.Any(t => t.State == "进行中")) message += L("\n删除不会停止正在运行的任务。", "\nRunning tasks will continue.");
+        var totalTurns = members.Sum(m => vm.SessionTurnCount(m.Group));
+        var message = L($"永久删除「{row.Title}」在此文件夹下的 {members.Length} 个本地会话，共 {totalTurns} 轮问答？包含筛选隐藏的记录。此操作无法撤销，不影响原服务记录。",
+            $"Permanently delete “{row.Title}” in this folder, including filtered entries? {members.Length} local conversations, {totalTurns} turns. This cannot be undone. Provider history is unaffected.");
+        if (members.Any(m => vm.SessionHasRunning(m.Group))) message += L("\n删除不会停止正在运行的任务。", "\nRunning tasks will continue.");
         if (!Confirm(message)) return;
         try
         {
             vm.Tree.Forget(members);
-            vm.StoreLayout(members, rows.Length);
+            vm.StoreLayout(members, totalTurns);
             Reload(true);
         }
         catch (Exception ex) { Reload(true); Status.Text = ex.Message; }

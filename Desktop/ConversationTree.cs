@@ -42,6 +42,7 @@ internal sealed class ConversationTree
     readonly Dictionary<string, string> origins = new();
     readonly Dictionary<string, string> titles = new();
     readonly Dictionary<string, string> paths = new();
+    readonly Dictionary<string, SessionSummary> summaries = new();
     readonly string pinnedLabel;
 
     public ConversationTree(IEnumerable<Turn> turns, LibraryLayout layout, bool chinese)
@@ -52,16 +53,37 @@ internal sealed class ConversationTree
         var firstTurns = new Dictionary<string, Turn>();
         All = turns.GroupBy(t => t.Group).Select(g =>
         {
-            firstTurns[g.Key] = g.Last();
+            var list = g.ToArray();
+            firstTurns[g.Key] = list[^1];
             // A resumed session keeps the first known caller, even if a later request omits it.
-            var origin = g.LastOrDefault(t => t.SourceSessionId != "") ?? g.Last();
-            var title = g.FirstOrDefault(t => t.SourceSessionId == origin.SourceSessionId && t.SourceSessionTitle != "");
-            return g.First() with { Question = g.Last().Question, Source = origin.Source,
-                SourceSessionId = origin.SourceSessionId, SourceSessionTitle = title?.SourceSessionTitle ?? "" };
+            var origin = list.LastOrDefault(t => t.SourceSessionId != "") ?? list[^1];
+            var title = list.FirstOrDefault(t => t.SourceSessionId == origin.SourceSessionId && t.SourceSessionTitle != "");
+            var latest = list[0] with
+            {
+                Question = list[^1].Question, Source = origin.Source,
+                SourceSessionId = origin.SourceSessionId, SourceSessionTitle = title?.SourceSessionTitle ?? ""
+            };
+            summaries[g.Key] = new(latest, list.Length, list.Any(t => t.State == "进行中"));
+            return latest;
         }).OrderByDescending(t => t.Favorite).ThenByDescending(t => t.Started).ToArray();
+        BuildIndex(firstTurns);
+    }
+
+    public ConversationTree(IReadOnlyList<SessionSummary> items, LibraryLayout layout, bool chinese)
+    {
+        Layout = layout;
+        pinnedLabel = chinese ? "已置顶" : "Pinned";
+        Folders = new(layout.Folders) { [Inbox] = new(chinese ? "未分类" : "Unfiled") };
+        foreach (var s in items) summaries[s.Latest.Group] = s;
+        All = items.Select(s => s.Latest).OrderByDescending(t => t.Favorite).ThenByDescending(t => t.Started).ToArray();
+        BuildIndex(null);
+    }
+
+    void BuildIndex(Dictionary<string, Turn>? firstTurns)
+    {
         foreach (var item in All)
         {
-            var folder = layout.Locations.GetValueOrDefault(item.Group);
+            var folder = Layout.Locations.GetValueOrDefault(item.Group);
             if (folder == null || !Folders.ContainsKey(folder))
             {
                 var path = Path.TrimEndingDirectorySeparator(item.Folder);
@@ -81,10 +103,13 @@ internal sealed class ConversationTree
             origins[item.Group] = id;
         }
         foreach (var g in All.Where(t => Origin(t) != "").GroupBy(Origin))
-            titles[g.Key] = layout.Titles.GetValueOrDefault(g.Key) ??
+            titles[g.Key] = Layout.Titles.GetValueOrDefault(g.Key) ??
                 g.FirstOrDefault(t => t.SourceSessionTitle != "")?.SourceSessionTitle ??
-                (g.Select(t => firstTurns[t.Group]).MinBy(t => t.Started)! with { Alias = "" }).Title;
+                ((firstTurns != null ? g.Select(t => firstTurns[t.Group]).MinBy(t => t.Started)! : g.MinBy(t => t.Started)!) with { Alias = "" }).Title;
     }
+
+    public int TurnCount(string group) => summaries.TryGetValue(group, out var s) ? s.TurnCount : 0;
+    public bool IsRunning(string group) => summaries.TryGetValue(group, out var s) && s.HasRunning;
 
     public string Location(Turn t) => locations[t.Group];
     public string Origin(Turn t) => origins[t.Group];

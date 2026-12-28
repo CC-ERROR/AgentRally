@@ -12,6 +12,7 @@ public sealed record ProviderSettings
     public string Model { get; init; } = "";
     public string SkillsRoot { get; init; } = "";
     public string AccessLimit { get; init; } = "inherit";
+    public bool SandboxShell { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extensions { get; init; }
 }
 
@@ -41,7 +42,10 @@ public sealed record Preferences
     public string NestedDelegation { get; init; } = "disabled";
     public bool ReturnChangeSummary { get; init; } = true;
     public bool ClaudeSandboxShell { get; init; }
-    public bool UseShell(Assistant a) => a.Id == "claude" && ClaudeSandboxShell && AllowsEdits(a) && !FullAccess(a) && WindowsShell.Available;
+    public bool SandboxShellEnabled(Assistant a) =>
+        a.SupportsSandboxShell && (For(a.Id).SandboxShell || (a.Id == "claude" && ClaudeSandboxShell));
+    public bool UseShell(Assistant a) =>
+        a.SupportsSandboxShell && a.SandboxShellAvailable && SandboxShellEnabled(a) && AllowsEdits(a) && !FullAccess(a);
     public string DataDirectory() => Storage.Length == 0 ? History.Root : Storage;
     public static string FilePath => Path.Combine(History.Root, "settings.json");
 
@@ -60,13 +64,21 @@ public sealed record Preferences
         DelegationPermission == "full-access" && !FullAccess(a) ? "workspace-write" : DelegationPermission;
     public string WriteMode(Assistant a) => !AllowsEdits(a) ? "read-only" : FullAccess(a) ? "full-access" :
         UseShell(a) ? "sandbox-shell" : a.EditMode;
-    public Preferences Update(string id, ProviderSettings value) =>
-        this with { Providers = new(Providers) { [Assistants.Get(id).Id] = value } };
+    public Preferences Update(string id, ProviderSettings value)
+    {
+        var key = Assistants.Get(id).Id;
+        var next = this with { Providers = new(Providers) { [key] = value } };
+        if (key == "claude") next = next with { ClaudeSandboxShell = value.SandboxShell };
+        return next;
+    }
 
     static Preferences Decode(string json)
     {
         var p = JsonSerializer.Deserialize<Preferences>(json) ?? throw new InvalidDataException("Empty settings");
         if (p.Providers == null) throw new InvalidDataException("Missing providers.");
+        // Migrate legacy top-level ClaudeSandboxShell flag into generic per-provider SandboxShell.
+        if (p.ClaudeSandboxShell && AgentRegistry.TryGet("claude", out _) && !p.For("claude").SandboxShell)
+            p = p.Update("claude", p.For("claude") with { SandboxShell = true });
         // Preserve valid profiles, rounding previous durations up to the next available choice.
         if (p.IdleTimeoutMinutes is >= 0 and <= 60 && !IdleTimeoutOptions.Contains(p.IdleTimeoutMinutes))
         {

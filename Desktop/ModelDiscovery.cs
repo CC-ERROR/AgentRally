@@ -49,9 +49,9 @@ public static class ModelDiscovery
             {
                 using var auth = JsonDocument.Parse(login.Output);
                 report = report with { SignedIn = login.Exit == 0 && auth.RootElement.GetProperty("loggedIn").GetBoolean() };
-                return report with { Models = await ClaudeModels(path, token).ConfigureAwait(false) };
+                return report with { Models = await ClaudeModels(path, assistant.Id, token).ConfigureAwait(false) };
             }
-            if (assistant.Discovery == DiscoveryProtocol.CodexAppServer) return report with { Models = await CodexModels(path, token).ConfigureAwait(false) };
+            if (assistant.Discovery == DiscoveryProtocol.CodexAppServer) return report with { Models = await CodexModels(path, assistant.Id, token).ConfigureAwait(false) };
             if (assistant.Discovery != DiscoveryProtocol.AgyModels) return report;
             var list = await Run("models").ConfigureAwait(false);
             if (list.Exit != 0) return report;
@@ -86,9 +86,9 @@ public static class ModelDiscovery
     }
 
     // Ask for SDK initialization metadata only. Never send a user message during discovery.
-    static async Task<ModelOption[]> ClaudeModels(string path, CancellationToken token)
+    static async Task<ModelOption[]> ClaudeModels(string path, string target, CancellationToken token)
     {
-        var info = Runner.CliStartInfo(path, "claude");
+        var info = Runner.CliStartInfo(path, target);
         info.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         foreach (var arg in new[] { "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence" })
             info.ArgumentList.Add(arg);
@@ -126,9 +126,9 @@ public static class ModelDiscovery
         finally { Stop(p); }
     }
 
-    static async Task<ModelOption[]> CodexModels(string path, CancellationToken token)
+    static async Task<ModelOption[]> CodexModels(string path, string target, CancellationToken token)
     {
-        using var server = Start(path, "codex", token, "app-server");
+        using var server = Start(path, target, token, "app-server");
         using var registration = token.Register(() => Stop(server));
         _ = server.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
         int sequence = 0;

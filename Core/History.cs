@@ -9,13 +9,8 @@ public record Turn(string Key, string Target, string Session, string Folder, lon
 {
     public string SessionLink => Link(Target, Session);
     public string SourceLink => Link(Source, SourceSessionId);
-    static string Link(string provider, string id) => id.Length == 0 ? "" : provider switch
-    {
-        "codex" => "codex://threads/" + Uri.EscapeDataString(id),
-        "antigravity" => "antigravity://conversations/" + Uri.EscapeDataString(id),
-        "claude" => "claude://sessions/" + Uri.EscapeDataString(id),
-        _ => ""
-    };
+    static string Link(string provider, string id) =>
+        id.Length == 0 || !AgentRegistry.TryGet(provider, out var adapter) ? "" : adapter!.SessionLink(id);
     public string Access => !Write ? "read-only" : FullAccess ? "full-access" : SandboxShell ? "sandbox-shell" :
         Assistants.All.FirstOrDefault(a => a.Id == Target)?.EditMode ?? "workspace-write";
     public string Route => (Source == "" ? "" : Assistants.Display(Source) + " ") + "→ " + Assistants.Display(Target);
@@ -24,6 +19,11 @@ public record Turn(string Key, string Target, string Session, string Folder, lon
     public string Title => Alias.Length > 0 ? Alias : Question.TrimStart().Split('\n', 2)[0].Trim();
     public string Group => Target + ":" + (Session == "" ? Key : Session);
 }
+
+public record SessionSummary(Turn Latest, int TurnCount, bool HasRunning);
+public record FilterFacets(string[] Senders, string[] Recipients, string[] Models);
+public record TurnPage(List<Turn> Turns, bool HasMore, int TotalCount, long? CursorStarted, string? CursorKey);
+public record RecentSession(string SessionId, string Target, string Source, string SourceSessionId, string Folder, string Access, long Started, string Title, int Turns, string State);
 
 public sealed class History : IDisposable
 {
@@ -71,6 +71,8 @@ public sealed class History : IDisposable
             CREATE TABLE IF NOT EXISTS library (id INTEGER PRIMARY KEY, layout TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, alias TEXT NOT NULL, favorite INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS by_session ON turns(target,session);
+            CREATE INDEX IF NOT EXISTS by_session_time ON turns(target,session,started DESC,id DESC);
+            CREATE INDEX IF NOT EXISTS by_started ON turns(started DESC,id DESC);
             """;
         cmd.ExecuteNonQuery();
         transaction.Commit();
@@ -283,6 +285,52 @@ public sealed class History : IDisposable
         return output.ToString();
     }
 
+    public static List<SessionSummary> ReadExistingSummaries(string directory, out string layout, out FilterFacets facets)
+    {
+        layout = "";
+        facets = new([], [], []);
+        if (!File.Exists(Path.Combine(directory, "AgentRally.db"))) return [];
+        using var db = new History(directory, readOnly: true);
+        layout = db.Layout();
+        facets = db.ReadFilterFacets();
+        return db.ReadSessionSummaries();
+    }
+
+    public static TurnPage ReadExistingSessionPage(string directory, string target, string session, string key, int pageSize = 30, long? beforeStarted = null, string? beforeKey = null)
+    {
+        if (!File.Exists(Path.Combine(directory, "AgentRally.db"))) return new([], false, 0, null, null);
+        using var db = new History(directory, readOnly: true);
+        return db.ReadSessionPage(target, session, key, pageSize, beforeStarted, beforeKey);
+    }
+
+    public static TurnPage ReadExistingSessionToTurn(string directory, string target, string session, string key, string targetTurnKey, int pageSize = 30)
+    {
+        if (!File.Exists(Path.Combine(directory, "AgentRally.db"))) return new([], false, 0, null, null);
+        using var db = new History(directory, readOnly: true);
+        return db.ReadSessionToTurn(target, session, key, targetTurnKey, pageSize);
+    }
+
+    public static List<Turn> ReadExistingSession(string directory, Turn item)
+    {
+        if (!File.Exists(Path.Combine(directory, "AgentRally.db"))) return [];
+        using var db = new History(directory, readOnly: true);
+        return db.ReadSession(item);
+    }
+
+    public static Dictionary<string, string> SearchExistingGroups(string directory, string query, string sender, string recipient, string model, string access)
+    {
+        if (!File.Exists(Path.Combine(directory, "AgentRally.db"))) return new();
+        using var db = new History(directory, readOnly: true);
+        return db.SearchGroups(query, sender, recipient, model, access);
+    }
+
+    static Turn ReadTurnRow(SqliteDataReader reader) => new(
+        reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+        reader.GetInt64(4), reader.GetString(5), reader.GetString(6), reader.GetString(7), reader.GetString(8),
+        reader.GetString(9), reader.GetBoolean(10), reader.GetBoolean(11),
+        reader.GetString(12), reader.GetString(13), reader.GetString(14), reader.GetString(15),
+        reader.GetString(16), reader.GetString(17), reader.GetBoolean(18), reader.GetBoolean(19));
+
     public List<Turn> Read()
     {
         using var c = db.CreateCommand();
@@ -299,11 +347,330 @@ public sealed class History : IDisposable
             """;
         using var reader = c.ExecuteReader();
         var list = new List<Turn>();
+        while (reader.Read()) list.Add(ReadTurnRow(reader));
+        return list;
+    }
+
+    public FilterFacets ReadFilterFacets()
+    {
+        var senders = new HashSet<string>(StringComparer.Ordinal);
+        var recipients = new HashSet<string>(StringComparer.Ordinal);
+        var models = new HashSet<string>(StringComparer.Ordinal);
+        using var c = db.CreateCommand();
+        c.CommandText = """
+            SELECT DISTINCT target FROM turns WHERE target <> '';
+            SELECT DISTINCT model FROM turns WHERE model <> '';
+            SELECT DISTINCT source FROM turn_routes WHERE source <> '';
+            SELECT DISTINCT actual_model FROM turn_routes WHERE actual_model <> '';
+            """;
+        using var reader = c.ExecuteReader();
+        while (reader.Read()) recipients.Add(reader.GetString(0));
+        if (reader.NextResult()) while (reader.Read()) models.Add(reader.GetString(0));
+        if (reader.NextResult()) while (reader.Read()) senders.Add(reader.GetString(0));
+        if (reader.NextResult()) while (reader.Read()) models.Add(reader.GetString(0));
+        return new(senders.OrderBy(x => x).ToArray(), recipients.OrderBy(x => x).ToArray(), models.OrderBy(x => x).ToArray());
+    }
+
+    public List<SessionSummary> ReadSessionSummaries()
+    {
+        using var c = db.CreateCommand();
+        c.CommandText = $"""
+            WITH ranked AS (
+                SELECT t.id, t.target, t.session, t.folder, t.started,
+                       substr(ltrim(t.question, char(9)||char(10)||char(13)||' '), 1, 256) AS q_head,
+                       t.state, t.model,
+                       t.target||':'||coalesce(nullif(t.session,''),t.id) AS grp,
+                       coalesce(r.source,'') AS source,
+                       coalesce(r.reviewer,'') AS reviewer,
+                       coalesce(r.review_state,'') AS review_state,
+                       coalesce(r.actual_model,'') AS actual_model,
+                       coalesce(o.session,'') AS origin_session,
+                       coalesce(o.title,'') AS origin_title,
+                       ROW_NUMBER() OVER (PARTITION BY t.target||':'||coalesce(nullif(t.session,''),t.id) ORDER BY t.started DESC, t.rowid DESC) AS rn_desc,
+                       ROW_NUMBER() OVER (PARTITION BY t.target||':'||coalesce(nullif(t.session,''),t.id) ORDER BY t.started ASC, t.rowid ASC) AS rn_asc,
+                       ROW_NUMBER() OVER (PARTITION BY t.target||':'||coalesce(nullif(t.session,''),t.id) ORDER BY CASE WHEN coalesce(o.session,'') <> '' THEN 0 ELSE 1 END, t.started ASC, t.rowid ASC) AS rn_origin,
+                       ROW_NUMBER() OVER (PARTITION BY t.target||':'||coalesce(nullif(t.session,''),t.id) ORDER BY CASE WHEN coalesce(o.title,'') <> '' THEN 0 ELSE 1 END, t.started DESC, t.rowid DESC) AS rn_title,
+                       COUNT(*) OVER (PARTITION BY t.target||':'||coalesce(nullif(t.session,''),t.id)) AS turn_count,
+                       MAX(CASE WHEN t.state='进行中' THEN 1 ELSE 0 END) OVER (PARTITION BY t.target||':'||coalesce(nullif(t.session,''),t.id)) AS has_running
+                FROM turns t
+                LEFT JOIN turn_routes r ON r.id=t.id
+                LEFT JOIN turn_origins o ON o.id=t.id
+            )
+            SELECT latest.id, latest.target, latest.session, latest.folder, latest.started,
+                   first_t.q_head, latest.state, latest.model,
+                   coalesce(s.alias,''), coalesce(s.favorite,0), w.id IS NOT NULL,
+                   origin_t.source, latest.reviewer, latest.review_state, latest.actual_model,
+                   origin_t.origin_session,
+                   CASE WHEN title_t.origin_session = origin_t.origin_session THEN title_t.origin_title ELSE '' END,
+                   {AccessFlags.Replace("t.id", "latest.id")},
+                   latest.turn_count, latest.has_running
+            FROM ranked latest
+            JOIN ranked first_t ON first_t.grp = latest.grp AND first_t.rn_asc = 1
+            JOIN ranked origin_t ON origin_t.grp = latest.grp AND origin_t.rn_origin = 1
+            JOIN ranked title_t ON title_t.grp = latest.grp AND title_t.rn_title = 1
+            LEFT JOIN write_turns w ON w.id = latest.id
+            LEFT JOIN sessions s ON s.key = latest.grp
+            WHERE latest.rn_desc = 1
+            ORDER BY coalesce(s.favorite,0) DESC, latest.started DESC
+            """;
+        using var reader = c.ExecuteReader();
+        var list = new List<SessionSummary>();
         while (reader.Read())
-            list.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
-                reader.GetInt64(4), reader.GetString(5), reader.GetString(6), reader.GetString(7), reader.GetString(8), reader.GetString(9), reader.GetBoolean(10), reader.GetBoolean(11),
-                reader.GetString(12), reader.GetString(13), reader.GetString(14), reader.GetString(15),
-                reader.GetString(16), reader.GetString(17), reader.GetBoolean(18), reader.GetBoolean(19)));
+        {
+            var turn = new Turn(
+                reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+                reader.GetInt64(4), reader.GetString(5), "", reader.GetString(6), reader.GetString(7),
+                reader.GetString(8), reader.GetBoolean(9), reader.GetBoolean(10),
+                reader.GetString(11), reader.GetString(12), reader.GetString(13), reader.GetString(14),
+                reader.GetString(15), reader.GetString(16), reader.GetBoolean(17), reader.GetBoolean(18));
+            list.Add(new(turn, reader.GetInt32(19), reader.GetInt32(20) != 0));
+        }
+        return list;
+    }
+
+    int CountSessionTurns(string target, string session, string key)
+    {
+        using var c = db.CreateCommand();
+        c.CommandText = session.Length > 0
+            ? "SELECT COUNT(*) FROM turns WHERE target=$target AND session=$session"
+            : "SELECT COUNT(*) FROM turns WHERE target=$target AND id=$id";
+        c.Parameters.AddWithValue("$target", target);
+        if (session.Length > 0) c.Parameters.AddWithValue("$session", session);
+        else c.Parameters.AddWithValue("$id", key);
+        return Convert.ToInt32(c.ExecuteScalar());
+    }
+
+    public TurnPage ReadSessionPage(string target, string session, string key, int pageSize = 30, long? beforeStarted = null, string? beforeKey = null)
+    {
+        if (pageSize <= 0) throw new ArgumentOutOfRangeException(nameof(pageSize));
+        int total = CountSessionTurns(target, session, key);
+        if (total == 0) return new([], false, 0, null, null);
+        using var c = db.CreateCommand();
+        var matchClause = session.Length > 0 ? "t.target=$target AND t.session=$session" : "t.target=$target AND t.id=$id";
+        var cursorClause = beforeStarted.HasValue && beforeKey != null
+            ? " AND (t.started < $beforeStarted OR (t.started = $beforeStarted AND t.id < $beforeKey))"
+            : "";
+        c.CommandText = $"""
+            SELECT t.*, coalesce(s.alias,''), coalesce(s.favorite,0), w.id IS NOT NULL,
+                   coalesce(r.source,''), coalesce(r.reviewer,''), coalesce(r.review_state,''), coalesce(r.actual_model,''),
+                   coalesce(o.session,''), coalesce(o.title,''), {AccessFlags}
+            FROM turns t
+            LEFT JOIN turn_routes r ON r.id=t.id
+            LEFT JOIN turn_origins o ON o.id=t.id
+            LEFT JOIN write_turns w ON w.id=t.id
+            LEFT JOIN sessions s ON s.key=t.target||':'||coalesce(nullif(t.session,''),t.id)
+            WHERE {matchClause}{cursorClause}
+            ORDER BY t.started DESC, t.id DESC
+            LIMIT $limit
+            """;
+        c.Parameters.AddWithValue("$target", target);
+        if (session.Length > 0) c.Parameters.AddWithValue("$session", session);
+        else c.Parameters.AddWithValue("$id", key);
+        if (beforeStarted.HasValue && beforeKey != null)
+        {
+            c.Parameters.AddWithValue("$beforeStarted", beforeStarted.Value);
+            c.Parameters.AddWithValue("$beforeKey", beforeKey);
+        }
+        c.Parameters.AddWithValue("$limit", pageSize + 1);
+        using var reader = c.ExecuteReader();
+        var rows = new List<Turn>(pageSize + 1);
+        while (reader.Read()) rows.Add(ReadTurnRow(reader));
+        bool hasMore = rows.Count > pageSize;
+        if (hasMore) rows.RemoveAt(rows.Count - 1);
+        rows.Reverse();
+        var oldest = rows.Count > 0 ? rows[0] : null;
+        return new(rows, hasMore, total, oldest?.Started, oldest?.Key);
+    }
+
+    public TurnPage ReadSessionToTurn(string target, string session, string key, string targetTurnKey, int pageSize = 30)
+    {
+        if (pageSize <= 0) throw new ArgumentOutOfRangeException(nameof(pageSize));
+        int total = CountSessionTurns(target, session, key);
+        if (total == 0) return new([], false, 0, null, null);
+        long? hitStarted = null;
+        using (var probe = db.CreateCommand())
+        {
+            var matchClause = session.Length > 0 ? "target=$target AND session=$session" : "target=$target AND id=$id";
+            probe.CommandText = $"SELECT started FROM turns WHERE {matchClause} AND id=$hit LIMIT 1";
+            probe.Parameters.AddWithValue("$target", target);
+            if (session.Length > 0) probe.Parameters.AddWithValue("$session", session);
+            else probe.Parameters.AddWithValue("$id", key);
+            probe.Parameters.AddWithValue("$hit", targetTurnKey);
+            var scalar = probe.ExecuteScalar();
+            if (scalar != null && scalar != DBNull.Value) hitStarted = Convert.ToInt64(scalar);
+        }
+        if (!hitStarted.HasValue) return ReadSessionPage(target, session, key, pageSize);
+
+        // Count how many turns are at or newer than the hit turn so we load at least down to the hit turn.
+        int needed;
+        using (var countCmd = db.CreateCommand())
+        {
+            var matchClause = session.Length > 0 ? "target=$target AND session=$session" : "target=$target AND id=$id";
+            countCmd.CommandText = $"SELECT COUNT(*) FROM turns WHERE {matchClause} AND (started > $hitStarted OR (started = $hitStarted AND id >= $hitKey))";
+            countCmd.Parameters.AddWithValue("$target", target);
+            if (session.Length > 0) countCmd.Parameters.AddWithValue("$session", session);
+            else countCmd.Parameters.AddWithValue("$id", key);
+            countCmd.Parameters.AddWithValue("$hitStarted", hitStarted.Value);
+            countCmd.Parameters.AddWithValue("$hitKey", targetTurnKey);
+            needed = Convert.ToInt32(countCmd.ExecuteScalar());
+        }
+        int loadCount = Math.Max(pageSize, needed + 2);
+        return ReadSessionPage(target, session, key, loadCount);
+    }
+
+    public List<Turn> ReadSession(Turn item)
+    {
+        using var c = db.CreateCommand();
+        var matchClause = item.Session.Length > 0 ? "t.target=$target AND t.session=$session" : "t.target=$target AND t.id=$id";
+        c.CommandText = $"""
+            SELECT t.*, coalesce(s.alias,''), coalesce(s.favorite,0), w.id IS NOT NULL,
+                   coalesce(r.source,''), coalesce(r.reviewer,''), coalesce(r.review_state,''), coalesce(r.actual_model,''),
+                   coalesce(o.session,''), coalesce(o.title,''), {AccessFlags}
+            FROM turns t
+            LEFT JOIN turn_routes r ON r.id=t.id
+            LEFT JOIN turn_origins o ON o.id=t.id
+            LEFT JOIN write_turns w ON w.id=t.id
+            LEFT JOIN sessions s ON s.key=t.target||':'||coalesce(nullif(t.session,''),t.id)
+            WHERE {matchClause}
+            ORDER BY t.started ASC, t.id ASC
+            """;
+        c.Parameters.AddWithValue("$target", item.Target);
+        if (item.Session.Length > 0) c.Parameters.AddWithValue("$session", item.Session);
+        else c.Parameters.AddWithValue("$id", item.Key);
+        using var reader = c.ExecuteReader();
+        var list = new List<Turn>();
+        while (reader.Read()) list.Add(ReadTurnRow(reader));
+        return list;
+    }
+
+    public Dictionary<string, string> SearchGroups(string query, string sender, string recipient, string model, string access)
+    {
+        using var c = db.CreateCommand();
+        var flags = AccessFlags.Split(", ");
+        var shellExpr = flags[0];
+        var fullExpr = flags[1];
+        var fileEditTargets = Assistants.All.Where(a => a.EditMode == "file-edit").Select(a => $"'{a.Id}'").ToArray();
+        var fileEditCond = fileEditTargets.Length > 0 ? $"t.target IN ({string.Join(",", fileEditTargets)})" : "0";
+        var filters = new List<string>();
+        if (sender.Length > 0)
+        {
+            filters.Add("coalesce(r.source,'') = $sender");
+            c.Parameters.AddWithValue("$sender", sender);
+        }
+        if (recipient.Length > 0)
+        {
+            filters.Add("t.target = $recipient");
+            c.Parameters.AddWithValue("$recipient", recipient);
+        }
+        if (model.Length > 0)
+        {
+            filters.Add("(t.model = $model OR coalesce(r.actual_model,'') = $model)");
+            c.Parameters.AddWithValue("$model", model);
+        }
+        if (access.Length > 0)
+        {
+            filters.Add(access switch
+            {
+                "read-only" => "w.id IS NULL",
+                "full-access" => $"w.id IS NOT NULL AND {fullExpr}",
+                "sandbox-shell" => $"w.id IS NOT NULL AND NOT ({fullExpr}) AND {shellExpr}",
+                "file-edit" => $"w.id IS NOT NULL AND NOT ({fullExpr}) AND NOT ({shellExpr}) AND {fileEditCond}",
+                "workspace-write" => $"w.id IS NOT NULL AND NOT ({fullExpr}) AND NOT ({shellExpr}) AND NOT ({fileEditCond})",
+                _ => "0"
+            });
+        }
+        if (query.Length > 0)
+        {
+            var qLower = query.ToLowerInvariant();
+            c.Parameters.AddWithValue("$q", qLower);
+            filters.Add("""
+                (instr(lower(coalesce(s.alias,'')), $q) > 0
+                 OR instr(lower(t.question), $q) > 0
+                 OR instr(lower(t.answer), $q) > 0
+                 OR instr(lower(t.model), $q) > 0
+                 OR instr(lower(coalesce(r.actual_model,'')), $q) > 0
+                 OR instr(lower(coalesce(r.reviewer,'')), $q) > 0
+                 OR instr(lower(coalesce(r.source,'')), $q) > 0
+                 OR instr(lower(t.target), $q) > 0
+                 OR instr(lower(coalesce(o.session,'')), $q) > 0
+                 OR instr(lower(coalesce(o.title,'')), $q) > 0
+                 OR instr(lower(t.session), $q) > 0)
+                """);
+        }
+        var where = filters.Count > 0 ? "WHERE " + string.Join(" AND ", filters) : "";
+        c.CommandText = $"""
+            SELECT t.target||':'||coalesce(nullif(t.session,''),t.id) AS grp, t.id
+            FROM turns t
+            LEFT JOIN turn_routes r ON r.id=t.id
+            LEFT JOIN turn_origins o ON o.id=t.id
+            LEFT JOIN write_turns w ON w.id=t.id
+            LEFT JOIN sessions s ON s.key=t.target||':'||coalesce(nullif(t.session,''),t.id)
+            {where}
+            ORDER BY t.started DESC, t.id DESC
+            """;
+        using var reader = c.ExecuteReader();
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            var grp = reader.GetString(0);
+            result.TryAdd(grp, reader.GetString(1));
+        }
+        return result;
+    }
+
+    public string? FindResumableSession(string target, string folder, bool write, string source, string sourceSessionId,
+        bool sandboxShell, bool fullAccess, Func<string, bool> validSession)
+    {
+        if (source.Length == 0 || sourceSessionId.Length == 0) return null;
+        using var c = db.CreateCommand();
+        c.CommandText = """
+            SELECT t.session, MAX(t.started) AS latest_started
+            FROM turns t
+            WHERE t.target = $target AND t.session <> '' AND t.state = '已完成'
+              AND t.session IN (
+                  SELECT t2.session
+                  FROM turns t2
+                  JOIN turn_origins o2 ON o2.id = t2.id
+                  JOIN turn_routes r2 ON r2.id = t2.id
+                  WHERE t2.target = $target AND t2.session <> '' AND o2.session = $origin AND r2.source = $source
+              )
+            GROUP BY t.session
+            ORDER BY latest_started DESC
+            """;
+        c.Parameters.AddWithValue("$target", target);
+        c.Parameters.AddWithValue("$origin", sourceSessionId);
+        c.Parameters.AddWithValue("$source", source);
+        var candidates = new List<string>();
+        using (var reader = c.ExecuteReader())
+        {
+            while (reader.Read()) candidates.Add(reader.GetString(0));
+        }
+        foreach (var candidate in candidates)
+        {
+            if (validSession(candidate) && CanResume(target, candidate, folder, write, source, sandboxShell, fullAccess))
+                return candidate;
+        }
+        return null;
+    }
+
+    public List<RecentSession> ReadRecentSessions(int limit = 10, string? source = null, string? sourceSessionId = null,
+        string? target = null, string? folder = null)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var normalizedFolder = string.IsNullOrWhiteSpace(folder) ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        var summaries = ReadSessionSummaries();
+        var list = new List<RecentSession>();
+        foreach (var item in summaries.OrderByDescending(s => s.Latest.Started))
+        {
+            var t = item.Latest;
+            if (t.Session.Length == 0 || t.State != "已完成") continue;
+            if (!string.IsNullOrEmpty(source) && t.Source != source) continue;
+            if (!string.IsNullOrEmpty(sourceSessionId) && !string.Equals(t.SourceSessionId, sourceSessionId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(target) && t.Target != target) continue;
+            if (normalizedFolder != null && !normalizedFolder.Equals(Path.TrimEndingDirectorySeparator(t.Folder), comparison)) continue;
+            list.Add(new(t.Session, t.Target, t.Source, t.SourceSessionId, t.Folder, t.Access, t.Started, t.Title, item.TurnCount, t.State));
+            if (list.Count >= limit) break;
+        }
         return list;
     }
     public void Dispose() => db.Dispose();

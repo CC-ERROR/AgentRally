@@ -11,8 +11,9 @@ if (args.Length == 0 || args[0] == "--help")
         agent-rally-cli doctor [--json]
         agent-rally-cli language [--json]
         agent-rally-cli providers [--json]
+        agent-rally-cli sessions --recent [--from ID] [--source-session UUID] [--target ID] [--cwd path] [--limit N] [--json]
         Source grouping: --from ID [--source-session UUID] [--source-title "original title"]
-        agent-rally-cli ask {string.Join("|", Assistants.All.Select(a => a.Id))} [--from ID] --task "prompt or - for stdin" [--cwd path|--no-project] [--resume UUID] [--model ID] [--language ui|auto|CODE] [--read-only|--write] [--review [--reviewer ID]] [--no-save|--save] [--json]
+        agent-rally-cli ask {string.Join("|", Assistants.All.Select(a => a.Id))} [--from ID] --task "prompt or - for stdin" [--cwd path|--no-project] [--resume UUID|--resume-last] [--model ID] [--language ui|auto|CODE] [--read-only|--write] [--review [--reviewer ID]] [--no-save|--save] [--json]
         --no-project runs a new read-only conversation in a temporary folder. Never use it for project work.
         By default, only --write requests edits. --review requests one permitted read-only review. AgentRally saves plaintext Q&A locally by default. --no-save skips this turn.
         """);
@@ -73,6 +74,66 @@ try
         }) : language);
         return 0;
     }
+    if (args[0] == "sessions")
+    {
+        var sOptions = new Dictionary<string, string>();
+        for (int i = 1; i < args.Length; i++)
+        {
+            var k = args[i];
+            if (k is "--recent" or "--json") sOptions.Add(k, "yes");
+            else if ((k is "--from" or "--source-session" or "--target" or "--cwd" or "--limit") && i + 1 < args.Length && !args[i + 1].StartsWith("--"))
+                sOptions.Add(k, args[++i]);
+            else throw new ArgumentException("Unknown option or missing value.");
+        }
+        if (!sOptions.ContainsKey("--recent")) throw new ArgumentException("Run --help for usage.");
+        int limit = 10;
+        if (sOptions.TryGetValue("--limit", out var rawLimit) && (!int.TryParse(rawLimit, out limit) || limit < 1 || limit > 50))
+            throw new ArgumentException("--limit must be between 1 and 50.");
+        var sSource = sOptions.GetValueOrDefault("--from", Environment.GetEnvironmentVariable("AGENT_RALLY_CLIENT") ?? "");
+        if (sSource.Length > 0) Assistants.Get(sSource);
+        var sTarget = sOptions.GetValueOrDefault("--target", "");
+        if (sTarget.Length > 0) Assistants.Get(sTarget);
+        var sOrigin = sOptions.GetValueOrDefault("--source-session", "");
+        if (sOrigin.Length > 0 && !Guid.TryParseExact(sOrigin, "D", out _))
+            throw new ArgumentException("Invalid --source-session UUID.");
+        var sFolder = sOptions.GetValueOrDefault("--cwd", "");
+        var dbDir = settings.DataDirectory();
+        List<RecentSession> recent = [];
+        if (File.Exists(Path.Combine(dbDir, "AgentRally.db")))
+        {
+            using var roDb = new History(dbDir, readOnly: true);
+            recent = roDb.ReadRecentSessions(limit,
+                source: sSource.Length > 0 ? sSource : null,
+                sourceSessionId: sOrigin.Length > 0 ? sOrigin : null,
+                target: sTarget.Length > 0 ? sTarget : null,
+                folder: sFolder.Length > 0 ? sFolder : null);
+        }
+        if (json)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                sessions = recent.Select(s => new
+                {
+                    session_id = s.SessionId,
+                    target = s.Target,
+                    source = s.Source,
+                    source_session_id = s.SourceSessionId,
+                    folder = s.Folder,
+                    access = s.Access,
+                    started = s.Started,
+                    title = s.Title,
+                    turns = s.Turns,
+                    state = s.State
+                })
+            }));
+        }
+        else
+        {
+            foreach (var s in recent)
+                Console.WriteLine($"{s.SessionId}  {s.Target}  {s.Access}  {s.Title}");
+        }
+        return 0;
+    }
     if (args.Length < 2 || args[0] != "ask")
         throw new ArgumentException("Run --help for usage.");
     var adapter = Assistants.Get(args[1]);
@@ -80,7 +141,7 @@ try
     for (int i = 2; i < args.Length; i++)
     {
         var k = args[i];
-        if (k is "--no-project" or "--save" or "--no-save" or "--json" or "--write" or "--read-only" or "--review") options.Add(k, "yes");
+        if (k is "--no-project" or "--save" or "--no-save" or "--json" or "--write" or "--read-only" or "--review" or "--resume-last") options.Add(k, "yes");
         else if ((k is "--from" or "--source-session" or "--source-title" or "--reviewer" or "--cwd" or "--resume" or "--task" or "--model" or "--language") && i + 1 < args.Length && !args[i + 1].StartsWith("--"))
             options.Add(k, args[++i]);
         else throw new ArgumentException("Unknown option or missing value.");
@@ -92,13 +153,8 @@ try
     }
     var review = options.ContainsKey("--review");
     var source = options.GetValueOrDefault("--from", Environment.GetEnvironmentVariable("AGENT_RALLY_CLIENT") ?? "");
-    var origin = options.TryGetValue("--source-session", out var explicitOrigin) ? explicitOrigin : (source switch
-    {
-        "codex" => Environment.GetEnvironmentVariable("CODEX_THREAD_ID"),
-        "antigravity" => Environment.GetEnvironmentVariable("ANTIGRAVITY_CONVERSATION_ID"),
-        "claude" => Environment.GetEnvironmentVariable("CLAUDE_CODE_SESSION_ID"),
-        _ => null
-    }) ?? "";
+    var origin = options.TryGetValue("--source-session", out var explicitOrigin) ? explicitOrigin :
+        (source.Length > 0 && AgentRegistry.TryGet(source, out var sourceAdapter) ? sourceAdapter!.ReadSourceSessionFromEnvironment() : null) ?? "";
     var originTitle = options.GetValueOrDefault("--source-title", "").Trim();
     if (origin.Length > 0 && !Guid.TryParseExact(origin, "D", out _))
     {
@@ -115,8 +171,11 @@ try
         throw new InvalidOperationException("Caller disabled in Connections.");
     if (options.ContainsKey("--reviewer") && (!review || reviewer == "")) throw new ArgumentException("--reviewer requires --review and a valid ID.");
     bool standalone = options.ContainsKey("--no-project");
-    if (standalone && (review || options.ContainsKey("--write") || options.ContainsKey("--resume") || options.ContainsKey("--cwd")))
-        throw new ArgumentException("--no-project is for new read-only conversations only. Omit --cwd, --resume, --write and --review.");
+    bool resumeLast = options.ContainsKey("--resume-last");
+    if (resumeLast && options.ContainsKey("--resume"))
+        throw new ArgumentException("Cannot combine --resume and --resume-last.");
+    if (standalone && (review || options.ContainsKey("--write") || options.ContainsKey("--resume") || resumeLast || options.ContainsKey("--cwd")))
+        throw new ArgumentException("--no-project is for new read-only conversations only. Omit --cwd, --resume, --resume-last, --write and --review.");
     var write = Delegation.ResolveWrite(settings, options.ContainsKey("--write"), standalone || options.ContainsKey("--read-only"), review);
     if (write && !settings.AllowsEdits(adapter))
     {
@@ -152,6 +211,12 @@ try
         using var previous = !save && File.Exists(Path.Combine(dir, "AgentRally.db")) ? new History(dir, true) : null;
         if ((db ?? previous)?.CanResume(args[1], session, folder, write, source, sandboxShell, fullAccess) != true)
             throw new ArgumentException("Resume requires a previously saved session with the original target, caller, directory and access mode.");
+    }
+    else if (resumeLast && adapter.CanResume && source.Length > 0 && origin.Length > 0)
+    {
+        using var previous = !save && File.Exists(Path.Combine(dir, "AgentRally.db")) ? new History(dir, true) : null;
+        var matched = (db ?? previous)?.FindResumableSession(args[1], folder, write, source, origin, sandboxShell, fullAccess, adapter.ValidSession);
+        if (!string.IsNullOrEmpty(matched)) session = matched;
     }
     var turn = new Turn(Guid.NewGuid().ToString(), args[1], session, folder,
         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), q, "", "进行中", model, Write: write, Source: source, Reviewer: reviewer,
@@ -193,7 +258,7 @@ try
     {
         Console.WriteLine(JsonSerializer.Serialize(new
         {
-            status = "completed", turn_id = turn.Key, session_id = turn.Session, answer = turn.Answer, saved = save,
+            status = "completed", turn_id = turn.Key, session_id = turn.Session, resumed = session.Length > 0, answer = turn.Answer, saved = save,
             access = turn.Access, changes = result.Changes, review = result.Review,
             source = turn.Source, source_session_id = turn.SourceSessionId, target = turn.Target, reviewer = turn.Reviewer, model = turn.Model, actual_model = turn.ActualModel
         }));

@@ -152,7 +152,7 @@ public partial class MainWindow
             Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
         var row = pressed;
         pressed = null;
-        if (row.Kind == RowType.Pinned || row.Key == ConversationTree.Inbox || vm.Tree.Members(row).Any(t => t.State == "进行中")) return;
+        if (row.Kind == RowType.Pinned || row.Key == ConversationTree.Inbox || vm.Tree.Members(row).Any(t => vm.SessionHasRunning(t.Group))) return;
         dragging = row;
         try { DragDrop.DoDragDrop(Threads, new DataObject("AgentRally.LibraryRow", row.Key), DragDropEffects.Move); }
         finally { dragging = null; Highlight(null); }

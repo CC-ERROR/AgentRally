@@ -104,7 +104,7 @@ static class LibraryChecks
         var modified = File.GetLastWriteTimeUtc(file);
         db.Save(old with { Answer = "updated" });
         File.SetLastWriteTimeUtc(file, modified);
-        Check(Poll() && vm.Turns.Single().Answer == "updated", "background refresh detects external changes despite restored timestamp");
+        Check(Poll() && vm.LoadFullSession(vm.Sessions.Single()).Single().Answer == "updated", "background refresh detects external changes despite restored timestamp");
         db.DeleteSession(old);
         Check(Poll() && vm.Sessions.Count == 0 && !Poll(), "background refresh observes deletion exactly once");
         using (var writer = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={file};Pooling=False"))
@@ -117,7 +117,7 @@ static class LibraryChecks
                 """;
             cmd.ExecuteNonQuery();
         }
-        Check(Poll() && vm.Turns.Count == 5000, "refresh loads changed 5000-turn library");
+        Check(Poll() && vm.TotalTurns == 5000 && vm.Sessions.Count == 5000, "refresh loads changed 5000-turn library");
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var allocated = GC.GetTotalAllocatedBytes(true);
         for (int i = 0; i < 10; i++)

@@ -66,7 +66,7 @@ Verify the actual absolute project path independently. Set the host workdir to t
 agent-rally-cli ask {{target}} --from {{source}} --cwd (Get-Location).Path --task - --read-only --json
 ```
 
-从标准输出的 JSON 读取 `answer`。续聊仅用同一任务、助手和目录下最近一次成功保存的 `session_id` 作为 `--resume` 参数。不要猜测 ID，出错或拒绝授权时直接报告，不重试。独立核实建议。
-Read `answer` from stdout JSON, ignoring informational stderr on success. For follow-ups pass `--resume` with the last successful saved `session_id` for the same task, provider and directory. Never guess IDs. Report errors and permission denials without retrying. Verify suggestions independently.
+从标准输出的 JSON 读取 `answer`。同一宿主对话、项目目录和权限下追问同一任务时，可追加 `--resume-last`（配合 `--source-session`）自动续聊最近一次匹配的已完成会话，找不到时会自动开启新会话；也可显式传入 `--resume UUID`。用户明确另起话题或权限变化时不传 `--resume-last`。不要猜测 ID，出错或拒绝授权时直接报告，不重试。独立核实建议。
+Read `answer` from stdout JSON, ignoring informational stderr on success. For follow-ups on the same task within the same host conversation, directory and access mode, append `--resume-last` (with `--source-session`) to automatically resume the latest matching completed session (falling back to a new session if none matches), or pass `--resume UUID` explicitly. Omit `--resume-last` when starting a new topic or changing access mode. Never guess IDs. Report errors and permission denials without retrying. Verify suggestions independently.
 
 {{bash}}

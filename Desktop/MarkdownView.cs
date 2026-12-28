@@ -65,45 +65,20 @@ public static class MarkdownView
         }
     }
 
+    public static bool OpenDirectory(string? directory, bool chinese, Action<string>? onError = null)
+    {
+        if (AgentRally.Core.PlatformDirectoryOpener.Default.OpenDirectory(directory, chinese, out var error))
+            return true;
+        if (!string.IsNullOrEmpty(error)) onError?.Invoke(error);
+        return false;
+    }
+
     public static bool OpenContainingDirectory(string? fullPath, string? projectRoot, bool chinese, Action<string>? onError = null)
     {
-        if (string.IsNullOrWhiteSpace(fullPath) ||
-            fullPath.Any(ch => char.IsControl(ch) || ch == '"') ||
-            !SafeLocalFileLink.IsWithinRoot(fullPath, projectRoot))
-            return false;
-
-        static bool OpenFolder(string dir)
-        {
-            var info = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
-            info.ArgumentList.Add(dir);
-            Process.Start(info);
+        if (AgentRally.Core.PlatformDirectoryOpener.Default.RevealInDirectory(fullPath, projectRoot, chinese, out var error))
             return true;
-        }
-
-        try
-        {
-            var normalized = Path.GetFullPath(fullPath);
-            if (Directory.Exists(normalized))
-                return OpenFolder(normalized);
-
-            if (File.Exists(normalized))
-            {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{normalized}\"") { UseShellExecute = false });
-                return true;
-            }
-
-            var parent = Path.GetDirectoryName(normalized);
-            if (SafeLocalFileLink.IsWithinRoot(parent, projectRoot) && Directory.Exists(parent))
-                return OpenFolder(parent!);
-
-            onError?.Invoke(chinese ? "找不到该文件或目录" : "File or folder not found");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            onError?.Invoke(ex.Message);
-            return false;
-        }
+        if (!string.IsNullOrEmpty(error)) onError?.Invoke(error);
+        return false;
     }
 
     public static TextBox CreatePlainText(string text, MarkdownRenderOptions options)

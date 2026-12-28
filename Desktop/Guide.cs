@@ -98,27 +98,27 @@ public partial class MainWindow
 
     void AssistantPicker()
     {
-        var cards = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
+        var all = AgentRegistry.All;
+        var cards = new System.Windows.Controls.Primitives.UniformGrid { Columns = Math.Clamp(all.Count, 1, 3) };
         Form.Children.Add(cards);
         var summary = Caption("", 13);
         summary.Margin = new(0, 10, 0, 4);
         Form.Children.Add(summary);
         void RefreshSelection()
         {
-            var count = Assistants.All.Count(a => draft.Selected(a.Id));
-            var directions = SkillSetup.Directions(draft).Count();
-            SaveButton.IsEnabled = count >= 2;
+            var (count, directions, canContinue) = SettingsLogic.EvaluateSelection(draft);
+            SaveButton.IsEnabled = canContinue;
             summary.Foreground = Paint(count < 2 ? "Warning" : "Muted");
             summary.Text = count < 2
                 ? L("请至少选择两位助手才能继续。", "Select at least two assistants to continue.")
                 : directions == 0 ? L("下一步请选择一位发起方和另一位接收方。", "Choose a sender and a different recipient next.")
                 : L($"已选 {count} 位助手 · {directions} 个协作方向", $"{count} selected · {directions} " + (directions == 1 ? "direction" : "directions"));
         }
-        foreach (var a in Assistants.All)
+        foreach (var a in all)
         {
             var check = new CheckBox
             {
-                Name = "Choose_" + a.Id, Content = AssistantLabel(a.Id, a.Name, 15, "Ink", true, 18), IsChecked = draft.Selected(a.Id),
+                Name = ControlName("Choose_", a.Id), Content = AssistantLabel(a.Id, a.Name, 15, "Ink", true, 18), IsChecked = draft.Selected(a.Id),
                 Foreground = Paint("Ink"), FontSize = 15, FontWeight = FontWeights.SemiBold,
                 Padding = new(6, 12, 0, 12), HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalContentAlignment = VerticalAlignment.Center

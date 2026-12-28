@@ -72,8 +72,9 @@ if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
     if (language != null && (!prompt.Contains(language, StringComparison.Ordinal) || args.Contains("--language"))) return 4;
     var preserve = Environment.GetEnvironmentVariable("AGENT_RALLY_EXPECT_PRESERVE");
     if (preserve != null && prompt.Contains("Keep code, commands") != (preserve == "yes")) return 5;
+    var expectedId = Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_SESSION") ?? id;
     var resume = Array.IndexOf(args, codex ? "resume" : claude ? "--resume" : "--conversation");
-    var answer = resume < 0 ? "收到" : args[resume + 1] == id ? "resumed" : "wrong ID";
+    var answer = resume < 0 ? "收到" : args[resume + 1] == expectedId ? "resumed" : "wrong ID";
     if (Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_EDIT") == "network")
     {
         Console.WriteLine(JsonSerializer.Serialize(new { @event = "result", result = new { status = "ERROR", error = "connection reset", response = "draft reply" } }));
@@ -98,7 +99,7 @@ if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
         if (Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_EDIT") == "fail-review") return 8;
         answer = codex ? "codex reviewed" : claude ? "claude reviewed" : "agy reviewed";
     }
-    string sessionId = editing ? "767ff1a2-6af4-45b5-8acd-403966172765" : id;
+    string sessionId = Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_SESSION") ?? (editing ? "767ff1a2-6af4-45b5-8acd-403966172765" : id);
     var scenario = Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_EDIT");
     if (scenario == "progress")
     {
@@ -200,11 +201,12 @@ try
     foreach (var target in new[] { "codex", "antigravity", "claude" })
         Check(Run(true, "ask", target, "--no-project", "--task", "-", "--json", "--no-save").Contains("read-only"),
             target + " chat uses an empty temporary directory");
-    foreach (var flag in new[] { "--write", "--review", "--cwd", "--resume" })
+    foreach (var flag in new[] { "--write", "--review", "--cwd", "--resume", "--resume-last" })
     {
         string[] extra = flag is "--cwd" or "--resume" ? [flag, id] : [flag];
         Check(Run(false, ["ask", "codex", "--task", task, "--no-project", ..extra]).Contains("--no-project"), "no-project rejects " + flag);
     }
+    Check(Run(false, "ask", "codex", "--task", task, "--resume", id, "--resume-last").Contains("--resume-last"), "cannot combine --resume and --resume-last");
     Check(Run(false, "ask", "codex", "--task", task, "--cwd", Path.Combine(root.FullName, "gone")).Contains("Invalid project directory"), "missing project never falls back");
     Check(Run(false, "ask", "codex", "--task", "--save").Contains("missing value"), "missing option value");
     var database = Path.Combine(root.FullName, "history", "AgentRally.db");
@@ -223,6 +225,68 @@ try
         var sub = root.CreateSubdirectory("different folder");
         Check(Run(false, "ask", target, "--task", task, "--save", "--resume", id, "--cwd", sub.FullName)
             .Contains("original target"), target + " wrong directory");
+    }
+    // --resume-last same-origin automatic resume + permission/folder/origin isolation + sessions --recent
+    {
+        var rlSession = Guid.NewGuid().ToString();
+        Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", rlSession);
+        try
+        {
+            var originOne = Guid.NewGuid().ToString();
+            var originTwo = Guid.NewGuid().ToString();
+            var rlFolder = root.CreateSubdirectory("resume-last-proj");
+            var otherFolder = root.CreateSubdirectory("resume-last-other");
+            File.WriteAllText(Path.Combine(rlFolder.FullName, "smoke-workspace"), "");
+            File.WriteAllText(Path.Combine(rlFolder.FullName, "example.txt"), "base");
+
+            var firstTurn = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originOne,
+                "--cwd", rlFolder.FullName, "--task", task, "--read-only", "--json");
+            using (var firstDoc = JsonDocument.Parse(firstTurn))
+                Check(!firstDoc.RootElement.GetProperty("resumed").GetBoolean() &&
+                    firstDoc.RootElement.GetProperty("session_id").GetString() == rlSession,
+                    "resume-last initial turn starts new session");
+
+            var autoResumed = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originOne,
+                "--cwd", rlFolder.FullName, "--task", task, "--read-only", "--resume-last", "--json");
+            using (var autoDoc = JsonDocument.Parse(autoResumed))
+                Check(autoDoc.RootElement.GetProperty("resumed").GetBoolean() &&
+                    autoDoc.RootElement.GetProperty("answer").GetString() == "resumed",
+                    "resume-last automatically resumes matching same-origin session");
+
+            Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", Guid.NewGuid().ToString());
+            var diffOrigin = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originTwo,
+                "--cwd", rlFolder.FullName, "--task", task, "--read-only", "--resume-last", "--json");
+            using (var diffDoc = JsonDocument.Parse(diffOrigin))
+                Check(!diffDoc.RootElement.GetProperty("resumed").GetBoolean() &&
+                    diffDoc.RootElement.GetProperty("answer").GetString() == "收到",
+                    "resume-last falls back to new session for different source session");
+
+            Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", Guid.NewGuid().ToString());
+            var diffDir = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originOne,
+                "--cwd", otherFolder.FullName, "--task", task, "--read-only", "--resume-last", "--json");
+            using (var diffDirDoc = JsonDocument.Parse(diffDir))
+                Check(!diffDirDoc.RootElement.GetProperty("resumed").GetBoolean(),
+                    "resume-last falls back to new session for different directory");
+
+            Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", Guid.NewGuid().ToString());
+            var escalated = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originOne,
+                "--cwd", rlFolder.FullName, "--task", task, "--write", "--resume-last", "--json");
+            using (var escDoc = JsonDocument.Parse(escalated))
+                Check(!escDoc.RootElement.GetProperty("resumed").GetBoolean() &&
+                    escDoc.RootElement.GetProperty("access").GetString() == "workspace-write",
+                    "resume-last blocks cross-permission resume and starts new session");
+
+            var recentJson = Run(true, "sessions", "--recent", "--from", "antigravity", "--source-session", originOne,
+                "--target", "codex", "--cwd", rlFolder.FullName, "--limit", "5", "--json");
+            using (var recentDoc = JsonDocument.Parse(recentJson))
+            {
+                var list = recentDoc.RootElement.GetProperty("sessions").EnumerateArray().ToArray();
+                Check(list.Length == 2 && list.Any(s => s.GetProperty("session_id").GetString() == rlSession && s.GetProperty("access").GetString() == "read-only") &&
+                    list.Any(s => s.GetProperty("access").GetString() == "workspace-write"),
+                    "sessions --recent --json returns filtered recent sessions");
+            }
+        }
+        finally { Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", null); }
     }
     var settings = Path.Combine(root.FullName, "history", "settings.json");
     Environment.SetEnvironmentVariable("AGENT_RALLY_LANG", null);

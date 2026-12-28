@@ -5,22 +5,44 @@ namespace AgentRally.Core;
 
 public static class Assistants
 {
-    public static IReadOnlyList<Assistant> All { get; } = [new Codex(), new Antigravity(), new ClaudeCode()];
-    static readonly Dictionary<string, Assistant> Index = All.ToDictionary(a => a.Id);
-    public static Assistant Get(string id) => Index.TryGetValue(id, out var a) ? a : throw new ArgumentException("Unknown assistant: " + id);
-    public static string Display(string id) => Index.TryGetValue(id, out var a) ? a.Name : id;
+    public static IReadOnlyList<Assistant> All => AgentRegistry.All;
+    public static Assistant Get(string id) => AgentRegistry.Get(id);
+    public static string Display(string id) => AgentRegistry.Display(id);
 }
 
 public enum DiscoveryProtocol { Manual, CodexAppServer, AgyModels, ClaudeControl }
 
-public abstract class Assistant(string id, string name, string command, string skills, string installUrl)
+public abstract class Assistant(string id, string name, string command, string skills, string installUrl) : IAgentAdapter
 {
+    public virtual AgentDescriptor Descriptor => new(
+        Id: Id,
+        Name: Name,
+        Command: Command,
+        SkillsPath: skills,
+        InstallUrl: InstallUrl,
+        DeepLinkTemplate: DeepLinkTemplate,
+        SourceSessionEnvVar: SourceSessionEnvVar,
+        Prefix: Prefix,
+        Discovery: Discovery,
+        SkillStrategy: SkillStrategy,
+        Capabilities: Capabilities,
+        IconPathData: IconPathData,
+        IconColor: IconColor);
+
     public string Id => id;
     public string Name => name;
     public string Command => command;
     public string EnvKey => "AGENT_RALLY_" + command.ToUpperInvariant();
     public string InstallUrl => installUrl;
     public virtual string Prefix => "/";
+    public virtual string DeepLinkTemplate => "";
+    public virtual string SourceSessionEnvVar => "";
+    public virtual SkillInjectionStrategy SkillStrategy => SkillInjectionStrategy.SkillDirectory;
+    public virtual AgentCapabilities Capabilities => FileEditsOnly
+        ? (AgentCapabilities.ReadOnly | AgentCapabilities.FileEdit | (SupportsSandboxShell ? AgentCapabilities.SandboxShell : AgentCapabilities.None) | AgentCapabilities.FullAccess)
+        : (AgentCapabilities.ReadOnly | AgentCapabilities.WorkspaceWrite | AgentCapabilities.FullAccess);
+    public virtual string IconPathData => "";
+    public virtual string IconColor => "";
     public virtual DiscoveryProtocol Discovery => DiscoveryProtocol.Manual;
     public virtual string[] LoginArguments => [];
     public virtual string VersionMarker => "";
@@ -29,6 +51,8 @@ public abstract class Assistant(string id, string name, string command, string s
     public virtual ProviderSettings Defaults => new() { HostEnabled = CanHost, TargetEnabled = Callable };
     public virtual bool CanEdit => true;
     public virtual bool FileEditsOnly => false;
+    public virtual bool SupportsSandboxShell => false;
+    public virtual bool SandboxShellAvailable => SupportsSandboxShell && WindowsShell.Available;
     public virtual Version? MinimumEditVersion => null;
     public string EditAccessLimit => FileEditsOnly ? "file-edit" : "inherit";
     public string EditMode => FileEditsOnly ? "file-edit" : "workspace-write";
@@ -39,7 +63,30 @@ public abstract class Assistant(string id, string name, string command, string s
     public virtual bool Callable => true;
     public virtual bool CanResume => true;
     public virtual IEnumerable<string> ExtraFolders() => [];
+    public virtual string SessionLink(string sessionId) =>
+        sessionId.Length == 0 || DeepLinkTemplate.Length == 0 ? "" : DeepLinkTemplate.Replace("{id}", Uri.EscapeDataString(sessionId));
+    public virtual string? ReadSourceSessionFromEnvironment() =>
+        SourceSessionEnvVar.Length == 0 ? null : Environment.GetEnvironmentVariable(SourceSessionEnvVar);
+    public virtual IReadOnlyList<string> KeptEnvironmentPrefixes => [];
+    public virtual IReadOnlyList<string> KeptEnvironmentVariables => [];
+    public bool ShouldStripEnvironmentVariable(string key)
+    {
+        if (KeptEnvironmentVariables.Any(v => key.Equals(v, StringComparison.OrdinalIgnoreCase)) ||
+            KeptEnvironmentPrefixes.Any(p => key.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        return key.StartsWith("ANTHROPIC_", StringComparison.OrdinalIgnoreCase) ||
+               key.StartsWith("CLAUDE_", StringComparison.OrdinalIgnoreCase) ||
+               key.StartsWith("GEMINI_", StringComparison.OrdinalIgnoreCase) ||
+               key.Equals("GOOGLE_API_KEY", StringComparison.OrdinalIgnoreCase) ||
+               key.StartsWith("CODEX_", StringComparison.OrdinalIgnoreCase) ||
+               key.StartsWith("OPENAI_", StringComparison.OrdinalIgnoreCase) ||
+               key.StartsWith("CHATGPT_", StringComparison.OrdinalIgnoreCase);
+    }
     public virtual bool ValidSession(string id) => Guid.TryParseExact(id, "D", out _) && id.Length == 36;
+    public abstract IAgentStreamParser CreateStreamParser();
+    public virtual string RenderSkillPromptHint() => FileEditsOnly
+        ? "获准修改时，file-edit 仅允许文件编辑，sandbox-shell 另可使用 mcp__agentrally__shell 运行沙箱命令，full-access 可直接运行命令。\nWhen authorized, if writeMode is file-edit delegate file edits only. If sandbox-shell, allow commands only via mcp__agentrally__shell. Full-access tasks can run native commands.\n"
+        : "";
     public abstract void Configure(ProcessStartInfo info, Turn turn, string prompt, Preferences settings, bool review);
     public abstract (string Id, string Answer) Parse(string output);
     public virtual string? ExtractError(string stdout, string stderr) => Replies.ExtractStderrError(stderr);
@@ -61,9 +108,12 @@ public abstract class Assistant(string id, string name, string command, string s
 sealed class Codex() : Assistant("codex", "Codex", "codex", ".codex/skills", "https://developers.openai.com/codex/cli/")
 {
     public override string Prefix => "$";
+    public override string DeepLinkTemplate => "codex://threads/{id}";
+    public override string SourceSessionEnvVar => "CODEX_THREAD_ID";
     public override string VersionMarker => "codex-cli";
     public override string[] LoginArguments => ["login", "status"];
     public override DiscoveryProtocol Discovery => DiscoveryProtocol.CodexAppServer;
+    public override IAgentStreamParser CreateStreamParser() => new CodexStreamParser();
     public override IEnumerable<string> ExtraFolders() => OperatingSystem.IsWindows() ? Runner.StoreCodexFolders() : [];
     public override (string Id, string Answer) Parse(string output) => Replies.Codex(output);
     public override string? ExtractError(string stdout, string stderr) => Replies.ExtractCodexError(stdout, stderr);
@@ -78,8 +128,13 @@ sealed class Codex() : Assistant("codex", "Codex", "codex", ".codex/skills", "ht
 
 sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy", ".gemini/config/skills", "https://antigravity.google/docs/getting-started/?tab=cli")
 {
+    public override string DeepLinkTemplate => "antigravity://conversations/{id}";
+    public override string SourceSessionEnvVar => "ANTIGRAVITY_CONVERSATION_ID";
+    public override IReadOnlyList<string> KeptEnvironmentPrefixes => ["GEMINI_"];
+    public override IReadOnlyList<string> KeptEnvironmentVariables => ["GOOGLE_API_KEY"];
     public override DiscoveryProtocol Discovery => DiscoveryProtocol.AgyModels;
     public override string[] LoginArguments => ["login", "--status"];
+    public override IAgentStreamParser CreateStreamParser() => new AntigravityStreamParser();
     public override bool CanEdit => Runner.AgyPlatformAllowsEdits();
     public override bool SupportsStdin => false;
     public override IEnumerable<string> ExtraFolders() => [Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin")];
@@ -109,12 +164,17 @@ sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy", ".ge
 
 public sealed class ClaudeCode() : Assistant("claude", "Claude Code", "claude", ".claude/skills", "https://code.claude.com/docs/en/setup")
 {
+    public override string DeepLinkTemplate => "claude://sessions/{id}";
+    public override string SourceSessionEnvVar => "CLAUDE_CODE_SESSION_ID";
+    public override IReadOnlyList<string> KeptEnvironmentPrefixes => ["ANTHROPIC_", "CLAUDE_"];
     public override DiscoveryProtocol Discovery => DiscoveryProtocol.ClaudeControl;
     public override bool ExplicitInvocationOnly => true;
     public override string VersionMarker => "Claude Code";
     public override string[] LoginArguments => ["auth", "status"];
+    public override IAgentStreamParser CreateStreamParser() => new ClaudeStreamParser();
     public override ProviderSettings Defaults => base.Defaults with { AccessLimit = "read-only" };
     public override bool FileEditsOnly => true;
+    public override bool SupportsSandboxShell => true;
     public override Version MinimumEditVersion { get; } = new(2, 1, 314);
 
     public override async Task CheckWriteAsync(string exe, CancellationToken token)

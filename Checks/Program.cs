@@ -49,6 +49,11 @@ class Program
                 Check(tool.Models.Length > 0, $"Claude Code {tool.Version} · signed in {tool.SignedIn} · {tool.Models.Length} detected options plus default");
                 return;
             }
+            if (args.Contains("--perf"))
+            {
+                PerformanceChecks.Run(root.FullName, [1_000, 10_000, 100_000]);
+                return;
+            }
             if (args.Contains("--markdown"))
             {
                 MarkdownChecks.RunPure();
@@ -58,12 +63,16 @@ class Program
                 mdApp.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary());
                 mdApp.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
                 MarkdownChecks.RunWpf(root.FullName, english);
+            V086Checks.RunWpf(root.FullName, english);
+            AdapterContractChecks.RunWpf(root.FullName, english);
                 return;
             }
             ManagedSkillChecks.Run(root.FullName);
             LibraryChecks.Run(root.FullName);
             CleanupChecks.Run(root.FullName);
             MarkdownChecks.RunPure();
+            V086Checks.RunPure(root.FullName);
+            AdapterContractChecks.RunPure(root.FullName);
             Check(true, "managed install, repair, uninstall, conflict and traversal");
             var acknowledged = new Preferences { SetupCompleted = true, SetupVersion = Preferences.CurrentSetupVersion };
             var pref = (acknowledged with { Theme = english ? "light" : "dark", RefreshSeconds = 0 })
@@ -267,6 +276,8 @@ class Program
             app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary());
             app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
             MarkdownChecks.RunWpf(root.FullName, english);
+            V086Checks.RunWpf(root.FullName, english);
+            AdapterContractChecks.RunWpf(root.FullName, english);
             var fakeCli = Path.Combine(root.FullName, "含 空格's", "agent-rally-cli.exe");
             Directory.CreateDirectory(Path.GetDirectoryName(fakeCli)!);
             File.WriteAllText(fakeCli, "placeholder");
@@ -429,7 +440,7 @@ class Program
             CheckNameDialog(true);
             mock.Limit(recipient: "claude");
             Check(mock.Sessions.Count == 0, "history target filter");
-            mock.Limit(recipient: "antigravity", editing: false);
+            mock.Limit(recipient: "antigravity", access: "read-only");
             Check(mock.Sessions.Count == 1, "combined history filters");
             void CheckFilterMarks(int groupIndex, string expectedHeader)
             {
