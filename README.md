@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.8.4-2563eb" alt="Version 0.8.4" />
+  <img src="https://img.shields.io/badge/version-0.8.5-2563eb" alt="Version 0.8.5" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Cross--Platform%20CLI-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
 </p>
@@ -19,7 +19,7 @@
   English ·
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="https://github.com/CC-ERROR/AgentRally/releases/latest"><strong>Download for Windows x64</strong></a> ·
-  <a href="docs/V0.8.4.md">Release Notes</a> ·
+  <a href="docs/V0.8.5.md">Release Notes</a> ·
   <a href="docs/V0.8.md">Conversation Management</a>
 </p>
 

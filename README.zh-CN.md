@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.8.4-2563eb" alt="Version 0.8.4" />
+  <img src="https://img.shields.io/badge/version-0.8.5-2563eb" alt="Version 0.8.5" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20跨平台%20CLI-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
 </p>
@@ -19,7 +19,7 @@
   <a href="README.md">English</a> ·
   简体中文 ·
   <a href="https://github.com/CC-ERROR/AgentRally/releases/latest"><strong>下载 Windows x64 便携版</strong></a> ·
-  <a href="docs/V0.8.4.md">更新日志</a> ·
+  <a href="docs/V0.8.5.md">更新日志</a> ·
   <a href="docs/V0.8.md">会话管理</a>
 </p>
 
