@@ -46,10 +46,9 @@ public partial class MainWindow
         PermissionRows();
     }
 
-    void PermissionRows()
+    void GlobalPermissionRow()
     {
         string[] modes = ["read-only", "on-request", "workspace-write", "full-access"];
-        bool locked = draft.DelegationPermission == "read-only";
         bool full = draft.DelegationPermission == "full-access";
         var access = Selector([L("只读复核", "Read only"), L("按任务授权（推荐）", "Per task (recommended)"),
             L("允许工作区修改", "Workspace edits"), L("完全访问权限", "Full access")], Array.IndexOf(modes, draft.DelegationPermission), i =>
@@ -70,6 +69,13 @@ public partial class MainWindow
             warning.Margin = new(0, 12, 0, 0);
             Form.Children.Add(warning);
         }
+    }
+
+    void PermissionRows()
+    {
+        bool locked = draft.DelegationPermission == "read-only";
+        bool full = draft.DelegationPermission == "full-access";
+        GlobalPermissionRow();
         string[] choices = full
             ? [L("只读复核", "Read only"), L("跟随全局", "Use global"), L("限于工作区权限", "Workspace access only")]
             : [L("只读复核", "Read only"), L("跟随全局", "Use global")];

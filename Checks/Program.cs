@@ -20,6 +20,16 @@ class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (args is ["delete", "--force", var codexId] || args is ["conversations", "clean", "--yes", var agyId])
+        {
+            var sid = args[^1];
+            var mode = Environment.GetEnvironmentVariable("AGENT_RALLY_CLEAN_MODE");
+            if (mode == "not-found") { Console.Error.WriteLine($"Error: conversation \"{sid}\" not found"); Environment.ExitCode = 1; return; }
+            if (mode == "fail") { Console.Error.WriteLine("Error: failed to delete session"); Environment.ExitCode = 1; return; }
+            var log = Environment.GetEnvironmentVariable("AGENT_RALLY_CLEAN_LOG");
+            if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, string.Join(" ", args) + "\n");
+            return;
+        }
         var english = args.Contains("--en");
         Environment.SetEnvironmentVariable("AGENT_RALLY_LANG", english ? "en" : "zh");
         var root = Directory.CreateTempSubdirectory("agentrally-check-");
@@ -132,6 +142,35 @@ class Program
             Check(Reject(() => Replies.Codex(first)) && Reject(() => Replies.Codex(first + "\n" + msg + "\n{\"type\":\"turn.failed\"}")), "failed turns");
             Check(Reject(() => Replies.Codex(first + "\n" + msg + "\n{")), "truncation");
             Check(Reject(() => Replies.Codex(first + "\n" + first.Replace(id, Guid.NewGuid().ToString()) + "\n" + msg)), "conflicting IDs");
+            var reconnect = """{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion: 不知道这样的主机。 (os error 11001))"}""";
+            var completedTurn = """{"type":"turn.completed"}""";
+            var codexParser = Assistants.Get("codex").CreateStreamParser();
+            foreach (var raw in new[] { first, reconnect, msg, completedTurn })
+            {
+                using var doc = JsonDocument.Parse(raw);
+                codexParser.Feed(doc.RootElement, raw);
+            }
+            Check(codexParser.Complete && Replies.Codex(codexParser.Output) == (id, "完成"), "Codex transient reconnect recovers on turn.completed");
+            try
+            {
+                Replies.Codex(first + "\n" + reconnect);
+                throw new Exception("unrecovered Codex error accepted");
+            }
+            catch (InvalidDataException ex)
+            {
+                Check(ex.Data["error_code"] as string == "network" && ex.Message.Contains("network error", StringComparison.OrdinalIgnoreCase),
+                    "unrecovered Codex stream disconnect classified as network error");
+            }
+            try
+            {
+                Replies.Codex(first + "\n" + reconnect + "\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"usage limit reached\"}}");
+                throw new Exception("turn.failed accepted");
+            }
+            catch (InvalidDataException ex)
+            {
+                Check(ex.Data["error_code"] as string == "quota" && ex.Message.Contains("usage limit"),
+                    "Codex turn.failed overrides prior transient reconnect error");
+            }
             var json = JsonSerializer.Serialize(new { conversation_id = id, status = "SUCCESS", response = "青杉" });
             Check(Replies.Antigravity(json) == (id, "青杉"), "Antigravity JSON");
             Check(Reject(() => Replies.Antigravity(json.Insert(1, "\"denied_actions\":[{\"action\":\"command\"}],"))) &&
@@ -365,8 +404,10 @@ class Program
             Check(menuEntries.Single(m => m.Items.Count == 6).Items.OfType<MenuItem>().All(m => m.IsEnabled) &&
                 menuEntries.Last().InputGestureText == "Del", "copy submenu, source link and delete action");
             CloseRowMenu();
-            Check(list.Items.OfType<Desktop.LibraryRow>().Single(r => r.Kind == Desktop.RowType.Origin).Title == t.SourceSessionTitle,
-                "source title in project tree");
+            Check(list.Items.OfType<Desktop.LibraryRow>().All(r => r.Kind != Desktop.RowType.Origin) &&
+                leaf.Depth == 1 && leaf.Meta.Contains(english ? "2 turns" : "2 轮") &&
+                ((TextBlock)win.FindName("Sub")).Text.Contains(t.SourceSessionTitle),
+                "two-level project tree with turn count and source header");
             var viewToggle = (Button)win.FindName("SwitchView");
             viewToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(list.Items.Count == 1 && mock.Tree.Layout.Flat, "flat list toggle");
@@ -485,7 +526,7 @@ class Program
             void Press(string name) => Click((Button)win.FindName(name));
             Press("PreferencesButton");
             var options = (Grid)win.FindName("Options");
-            Check(options.Visibility == Visibility.Visible, "open settings");
+            Check(options.Visibility == Visibility.Visible && ((Button)win.FindName("BackButton")).Visibility == Visibility.Collapsed, "open settings");
             Capture("settings");
             var form = (StackPanel)win.FindName("Form");
             ComboBox LanguageBox() => form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>()
@@ -550,10 +591,23 @@ class Program
                 }
                 if (n == 2)
                 {
-
+                    IEnumerable<T> All<T>(DependencyObject rootNode) where T : DependencyObject
+                    {
+                        if (rootNode is T hit) yield return hit;
+                        int nChildren = System.Windows.Media.VisualTreeHelper.GetChildrenCount(rootNode);
+                        if (nChildren > 0)
+                        {
+                            for (int k = 0; k < nChildren; k++)
+                                foreach (var c in All<T>(System.Windows.Media.VisualTreeHelper.GetChild(rootNode, k))) yield return c;
+                            yield break;
+                        }
+                        foreach (var obj in LogicalTreeHelper.GetChildren(rootNode))
+                            if (obj is DependencyObject d)
+                                foreach (var c in All<T>(d)) yield return c;
+                    }
                     if (live)
                     {
-                        var buttons = form.Children.OfType<DockPanel>().Select(p => (Button)((StackPanel)p.Children[0]).Children[1]).ToArray();
+                        var buttons = All<Button>(form).Where(b => b.Name.StartsWith("RefreshTool_")).ToArray();
                         var until = DateTime.UtcNow.AddSeconds(35);
                         while (buttons.Any(b => !b.IsEnabled) && DateTime.UtcNow < until)
                         {
@@ -561,7 +615,7 @@ class Program
                             Flush();
                         }
                         Capture("connections-live");
-                        var menus = form.Children.OfType<Border>().Select(b => ((Button)((DockPanel)b.Child).Children[0]).ContextMenu)
+                        var menus = All<Button>(form).Where(b => b.Name.StartsWith("ChooseModel_")).Select(b => b.ContextMenu)
                             .Where(m => m != null).ToArray();
                         Check(menus.Length == 3 && menus.Take(2).All(m => m.Items.Count > 3),
                             "live model menus: " + string.Join(", ", menus.Select(m => m.Items.Count - 3)));
@@ -572,11 +626,25 @@ class Program
                     Click((Button)sections.Children[2]);
                     Check(probes == 3, "reuse cached model lists");
                     Capture("connections");
-                    var fields = form.Children.OfType<Border>().Select(b => (TextBox)((DockPanel)b.Child).Children[^1]).ToArray();
-                    Check(fields.Length == 6 && form.Children.OfType<TextBlock>().Any(x => x.Text.Contains("agy.exe")), "CLI labels");
-                    ContextMenu Menu(TextBox box) => ((Button)((DockPanel)box.Parent).Children[0]).ContextMenu;
-                    var menu = Menu(fields[1]);
-                    Check(menu.Items.Count == 5 && Menu(fields[3]).Items.Count == 4, "separate model menus");
+                    var agyToggle = All<Button>(form).Single(b => b.Name == "Accordion_antigravity");
+                    var agyExe = All<TextBox>(form).Single(b => b.Name == "Exe_antigravity");
+                    Check(!agyExe.IsVisible, "accordion collapses secondary rows by default");
+                    Click(agyToggle);
+                    Flush();
+                    Check(agyExe.IsVisible, "clicking accordion header expands assistant details");
+                    var fields = new[]
+                    {
+                        All<TextBox>(form).Single(b => b.Name == "Exe_codex"),
+                        All<TextBox>(form).Single(b => b.Name == "Model_codex"),
+                        agyExe,
+                        All<TextBox>(form).Single(b => b.Name == "Model_antigravity"),
+                        All<TextBox>(form).Single(b => b.Name == "Exe_claude"),
+                        All<TextBox>(form).Single(b => b.Name == "Model_claude")
+                    };
+                    Check(fields.Length == 6 && All<TextBlock>(form).Any(x => x.Text.Contains("agy.exe")), "CLI labels");
+                    ContextMenu Menu(string id) => All<Button>(form).Single(b => b.Name == "ChooseModel_" + id).ContextMenu;
+                    var menu = Menu("codex");
+                    Check(menu.Items.Count == 5 && Menu("antigravity").Items.Count == 4, "separate model menus");
                     var trigger = (Button)menu.PlacementTarget;
                     Click(trigger);
                     Flush();
@@ -596,9 +664,12 @@ class Program
                     Pick(0);
                     Check(fields[1].Text == "", "follow default clears override");
                     Pick(1);
-                    var actions = (StackPanel)form.Children.OfType<DockPanel>().First().Children[0];
-                    Click((Button)actions.Children[1]);
+                    var refreshCodex = All<Button>(form).Single(b => b.Name == "RefreshTool_codex");
+                    Click(refreshCodex);
                     Check(probes == 4 && fields[1].Text == "model-a", "refresh one provider preserves selection");
+                    var effortCodex = All<ComboBox>(form).Single(b => b.Name == "Effort_codex");
+                    effortCodex.SelectedIndex = 3; // high
+                    Check(mock.Draft.Effort("codex") == "high", "reasoning effort selector updates draft");
                     fields[0].Text = fakeCli;
                     Press("SaveButton");
                     Check(options.Visibility == Visibility.Visible && ((TextBlock)win.FindName("ErrorText")).Text.Contains("codex.exe"), "reject wrong executable");
@@ -606,33 +677,27 @@ class Program
                     var modelBox = fields[1];
                     Check(modelBox.Text == pref.Model("codex"), "default model loaded in editor");
                     failProbe = true;
-                    Click((Button)actions.Children[1]);
+                    Click(refreshCodex);
                     Check(menu.Items.Count == 3 && modelBox.Text == pref.Model("codex"), "failed query retains manual model");
-                    modelBox.Text = "new-default";
-                    var settingsScroll = (ScrollViewer)win.FindName("SettingsScroll");
-                    settingsScroll.ScrollToBottom();
-                    Flush();
-                    var offset = settingsScroll.VerticalOffset;
-                    Press("SaveButton");
-                    Flush();
-                    Check(options.IsVisible && settingsScroll.VerticalOffset == offset && modelBox.IsVisible, "save keeps settings page and scroll position");
-                    var savedText = (TextBlock)win.FindName("SavedText");
-                    Check(savedText.Text == (english ? "✓ Saved" : "✓ 已保存") && ((TextBlock)win.FindName("ErrorText")).Text == "", "saved feedback replaces error");
                     var save = (Button)win.FindName("SaveButton");
                     var cancel = (Button)win.FindName("CancelButton");
                     Check(save.RenderSize == cancel.RenderSize && save.ActualHeight == 36, "matching settings buttons");
-                    modelBox.Text = "discard-me";
-                    Check(savedText.Text == "", "editing clears saved feedback");
+                    modelBox.Text = "new-default";
+                    Press("SaveButton");
+                    Flush();
+                    Check(!options.IsVisible && Preferences.Load(out _).Model("codex") == "new-default" && Preferences.Load(out _).Effort("codex") == "high",
+                        "save returns to chat and persists model and effort");
+                    Press("PreferencesButton");
+                    Click((Button)sections.Children[2]);
+                    All<TextBox>(form).Single(b => b.Name == "Model_codex").Text = "discard-me";
                     Press("CancelButton");
-                    Check(!options.IsVisible && mock.Draft.Model("codex") == "new-default", "cancel restores latest save");
-                    Check(Preferences.Load(out _).Model("codex") == "new-default", "model change saved by viewer");
+                    Check(!options.IsVisible && mock.Draft.Model("codex") == "new-default" && mock.Draft.Effort("codex") == "high", "cancel restores latest save");
                     Press("PreferencesButton");
                 }
             }
             Press("ResetButton");
             Press("SaveButton");
-            Check(Same(Preferences.Load(out _), acknowledged) && options.IsVisible, "reset preserves guide acknowledgement");
-            Press("CancelButton");
+            Check(Same(Preferences.Load(out _), acknowledged) && !options.IsVisible, "reset preserves guide acknowledgement and returns to chat");
             using (var db = new History())
             {
                 var running = t with { Answer = "", State = "进行中" };
@@ -665,9 +730,12 @@ class Program
             Capture("setup");
             var cardGrid = panelHome.Children.OfType<System.Windows.Controls.Primitives.UniformGrid>().Single();
             var agyCard = (StackPanel)((Wpf.Ui.Controls.Card)cardGrid.Children[0]).Content;
-            var choices = agyCard.Children.OfType<Button>().Single().ContextMenu;
+            var cardPair = agyCard.Children.OfType<Grid>().Single();
+            var choices = cardPair.Children.OfType<StackPanel>().First().Children.OfType<Button>().Single().ContextMenu;
             ((MenuItem)choices.Items[1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            Check(Same(Preferences.Load(out _), acknowledged.Update("antigravity", acknowledged.For("antigravity") with { Model = "model-b" })), "home selection saved to target");
+            var effortChoices = cardPair.Children.OfType<StackPanel>().Last().Children.OfType<Button>().Single().ContextMenu;
+            ((MenuItem)effortChoices.Items[4]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); // high
+            Check(Same(Preferences.Load(out _), acknowledged.Update("antigravity", acknowledged.For("antigravity") with { Model = "model-b", Effort = "high" })), "home model and effort selection saved to target");
             win.Width = 860;
             Flush();
             Check(cardGrid.Columns == 1, "narrow home stacks skill cards");
@@ -707,11 +775,13 @@ class Program
             }
             win.Close();
             Environment.SetEnvironmentVariable("AGENT_RALLY_HOME", Path.Combine(root.FullName, "fresh"));
+            bool hideAgy = false;
             Desktop.MainWindow OpenFresh()
             {
                 var fresh = new Desktop.MainWindow(new Desktop.WorkspaceViewModel
                 {
-                    Home = Path.Combine(root.FullName, "fresh"), CliPath = fakeCli, Detect = mock.Detect, Find = mock.Find
+                    Home = Path.Combine(root.FullName, "fresh"), CliPath = fakeCli, Detect = mock.Detect,
+                    Find = (target, p) => hideAgy && target == "antigravity" ? null : mock.Find(target, p)
                 }) { ShowInTaskbar = false, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -16000, Top = -16000, Width = 1060, Height = 680 };
                 fresh.Show();
                 return fresh;
@@ -719,11 +789,9 @@ class Program
             win = OpenFresh();
             form = (StackPanel)win.FindName("Form");
             options = (Grid)win.FindName("Options");
-            Check(options.Visibility == Visibility.Visible && ((StackPanel)win.FindName("Sections")).Children.Count == 4, "first run guide");
+            Check(options.Visibility == Visibility.Visible && ((StackPanel)win.FindName("Sections")).Children.Count == 3, "first run guide");
             CheckBox[] Choices() => form.Children.OfType<System.Windows.Controls.Primitives.UniformGrid>().Single()
                 .Children.OfType<Border>().Select(b => (CheckBox)b.Child).ToArray();
-            CheckBox[] Roles() => form.Children.OfType<System.Windows.Controls.Primitives.UniformGrid>().Single()
-                .Children.OfType<Border>().Select(x => (StackPanel)x.Child).SelectMany(x => x.Children.OfType<CheckBox>()).ToArray();
             void Toggle(CheckBox box)
             {
                 if (!box.IsEnabled) throw new Exception("Disabled " + box.Name);
@@ -749,33 +817,31 @@ class Program
                 Check(CanAdvance() && SkillSetup.Directions(freshVm.Draft).Count() == 2, "two directions without " + omitted.Id);
                 if (omitted.Id == "codex") Capture("guide-pair");
                 Press("SaveButton");
-                Check(Roles().Length == 4 && Roles().All(b => !b.Name.EndsWith("_" + omitted.Id)) &&
-                    form.Children.OfType<DockPanel>().Count() == 2, "connections omit " + omitted.Id);
-                if (omitted.Id == "claude")
-                {
-                    Toggle(Roles().Single(c => c.Name == "Target_codex"));
-                    Toggle(Roles().Single(c => c.Name == "Target_antigravity"));
-                    Check(!CanAdvance() && Roles().Where(b => b.Name.StartsWith("Host_")).All(b => !b.IsEnabled), "no sender-recipient pair blocked");
-                    Toggle(Roles().Single(c => c.Name == "Target_antigravity"));
-                    Check(CanAdvance() && SkillSetup.Directions(freshVm.Draft).Single().Host.Id == "codex", "one-way delegation allowed");
-                    Press("CancelButton");
-                    Choose("codex");
-                    Choose("codex");
-                    Check(!freshVm.Draft.For("codex").TargetEnabled, "reselect preserves one-way roles");
-                    Press("SaveButton");
-                    Toggle(Roles().Single(c => c.Name == "Target_codex"));
-                }
-                Press("SaveButton");
-                Check(form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>().SelectMany(p => p.Children.OfType<ComboBox>())
-                    .Count(c => c.Name.StartsWith("Access_") && c.Name != "Access_" + omitted.Id) == 2, "permissions for pair without " + omitted.Id);
-                Press("CancelButton");
+                var envRows = form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>().Where(p => p.Name.StartsWith("Env_")).ToArray();
+                Check(envRows.Length == 2 && envRows.All(p => p.Name != "Env_" + omitted.Id), "environment check omits " + omitted.Id);
+                Check(Policy("DelegationPermission").SelectedIndex == 1, "global permission on step 2");
                 Press("CancelButton");
                 Choose(omitted.Id);
             }
             Press("SaveButton");
-            Check(Roles().Length == 6 && Roles().All(b => b.IsChecked == true) &&
-                Roles().Single(b => b.Name == "Target_claude").Content.ToString() == (english ? "Receive tasks" : "接收任务"), "all selected assistants can send and receive");
+            Check(form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>().Count(p => p.Name.StartsWith("Env_")) == 3, "all selected assistants checked in step 2");
             Capture("guide-models");
+            hideAgy = true;
+            Press("CancelButton");
+            Press("SaveButton");
+            Button? FindGuideButton(string name) => form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>()
+                .SelectMany(p => p.Children.OfType<Button>().Concat(p.Children.OfType<StackPanel>().SelectMany(s => s.Children.OfType<Button>())))
+                .FirstOrDefault(b => b.Name == name);
+            var installAgy = FindGuideButton("InstallCli_antigravity");
+            var sendOnlyAgy = FindGuideButton("SendOnly_antigravity");
+            Check(installAgy is { Visibility: Visibility.Visible } && sendOnlyAgy is { Visibility: Visibility.Visible },
+                "missing Antigravity CLI offers one-click install and send-only");
+            Click(sendOnlyAgy!);
+            Check(!freshVm.Draft.For("antigravity").TargetEnabled && FindGuideButton("RestoreTarget_antigravity") != null,
+                "send-only disables receiving and offers restore");
+            Click(FindGuideButton("RestoreTarget_antigravity")!);
+            Check(freshVm.Draft.For("antigravity").TargetEnabled, "restore re-enables Antigravity receiving");
+            hideAgy = false;
             Press("CancelButton");
             Check(!File.Exists(Preferences.FilePath), "back before saving keeps disk unchanged");
             Press("CancelButton");
@@ -792,31 +858,16 @@ class Program
             Press("SkillsButton");
             form = (StackPanel)win.FindName("Form");
             Click(form.Children.OfType<WrapPanel>().SelectMany(p => p.Children.OfType<Button>()).Single(b => b.Name == "OpenGuide"));
-            LanguageBox().SelectedIndex = 5;
             var privacy = form.Children.OfType<Border>().Select(b => b.Child).OfType<DockPanel>()
                 .SelectMany(p => p.Children.OfType<Wpf.Ui.Controls.ToggleSwitch>()).Single();
             privacy.IsChecked = false;
             privacy.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             Press("SaveButton");
-            Press("SaveButton");
-            Check(Policy("Access_claude").SelectedIndex == 0, "Claude defaults to read only");
-            string[] accessChoices = english ? ["Read only", "Use global"] : ["只读复核", "跟随全局"];
-            Check(Assistants.All.Select(a => Policy("Access_" + a.Id)).All(box =>
-                box.Items.Cast<string>().SequenceEqual(accessChoices) && box.Width == Policy("DelegationPermission").Width),
-                "consistent assistant permission choices and width");
-            Policy("Access_claude").SelectedIndex = 1;
-            CheckBox ShellChoice() => form.Children.OfType<CheckBox>().Single(b => b.Name == "ClaudeSandboxShell");
-            Check(ShellChoice().IsChecked == false && ShellChoice().IsEnabled == WindowsShell.Available, "Claude shell is opt-in");
-            if (WindowsShell.Available) Toggle(ShellChoice());
             Capture("guide-permissions");
             Policy("DelegationPermission").SelectedIndex = 2;
-            Policy("NestedDelegation").SelectedIndex = 1;
             Press("SaveButton");
-            Check(Preferences.Load(out _) is { DelegationPermission: "workspace-write", NestedDelegation: "review-once" }, "guide saves permissions");
-            Check(Preferences.Load(out _).For("claude").AccessLimit == "file-edit", "guide saves Claude opt-in");
-            Check(Preferences.Load(out _).ClaudeSandboxShell == WindowsShell.Available, "guide saves shell choice");
+            Check(Preferences.Load(out _) is { DelegationPermission: "workspace-write" }, "guide saves global permission");
             Check(!Preferences.Load(out _).AutoSave, "guide respects privacy choice");
-            Check(Preferences.Load(out _).CommunicationLanguage == "ja", "guide saves communication language");
             Capture("guide-install");
             var skills = ((Desktop.WorkspaceViewModel)win.DataContext).Skills();
             Check(skills.All(skill => skill.Inspect() == InstallState.Missing), "no install on save");
@@ -830,7 +881,7 @@ class Program
                     && !template.Contains("\nagent-rally-cli "), skill.Name + " reads language via installed CLI path");
                 Check(template.Contains("--no-project") && template.Contains("Windows 267") &&
                     template.Contains(Path.GetDirectoryName(fakeCli)!) && template.Contains("--cwd"), "separate workdirs for chat and projects");
-                if (skill.Target == "claude") Check(template.Contains("writeMode is file-edit") && !template.Contains("Never use --write"), "restrict Claude skill");
+                if (skill.Target == "claude") Check(template.Contains("--read-only") && !template.Contains("Never use --write"), "restrict Claude skill");
                 Check(template.Contains("--read-only") && template.Contains("--write") && template.Contains("delegationPermission"), "skill reads permission policy");
             }
             Capture("guide-ready");
@@ -838,8 +889,24 @@ class Program
             Check(((Grid)win.FindName("Options")).Visibility == Visibility.Collapsed, "finish guide");
             Press("PreferencesButton");
             Click((Button)((StackPanel)win.FindName("Sections")).Children[4]);
-            Check(LanguageBox().SelectedIndex == 5, "settings reflect wizard preference");
-            Check(Policy("DelegationPermission").SelectedIndex == 2 && Policy("NestedDelegation").SelectedIndex == 1, "permissions roundtrip");
+            Check(Policy("DelegationPermission").SelectedIndex == 2, "settings reflect wizard permission");
+            Check(Policy("Access_claude").SelectedIndex == 0, "Claude defaults to read only");
+            string[] accessChoices = english ? ["Read only", "Use global"] : ["只读复核", "跟随全局"];
+            Check(Assistants.All.Select(a => Policy("Access_" + a.Id)).All(box =>
+                box.Items.Cast<string>().SequenceEqual(accessChoices) && box.Width == Policy("DelegationPermission").Width),
+                "consistent assistant permission choices and width");
+            Policy("Access_claude").SelectedIndex = 1;
+            CheckBox ShellChoice() => form.Children.OfType<CheckBox>().Single(b => b.Name == "ClaudeSandboxShell");
+            Check(ShellChoice().IsChecked == false && ShellChoice().IsEnabled == WindowsShell.Available, "Claude shell is opt-in");
+            if (WindowsShell.Available) Toggle(ShellChoice());
+            LanguageBox().SelectedIndex = 5;
+            Policy("NestedDelegation").SelectedIndex = 1;
+            Press("SaveButton");
+            Check(Preferences.Load(out _) is { DelegationPermission: "workspace-write", NestedDelegation: "review-once", CommunicationLanguage: "ja" }, "collaboration saves permissions and language");
+            Check(Preferences.Load(out _).For("claude").AccessLimit == "file-edit", "collaboration saves Claude opt-in");
+            Check(Preferences.Load(out _).ClaudeSandboxShell == WindowsShell.Available, "collaboration saves shell choice");
+            Press("PreferencesButton");
+            Click((Button)((StackPanel)win.FindName("Sections")).Children[4]);
             Capture("collaboration-access");
             Policy("DelegationPermission").SelectedIndex = 3;
             Check(Assistants.All.Select(a => Policy("Access_" + a.Id)).All(box => box.Items.Count == 3) &&
@@ -870,12 +937,11 @@ class Program
             Capture("guide-update");
             Press("SaveButton");
             Press("SaveButton");
-            Press("SaveButton");
             Check(Preferences.Load(out _) is { SetupCompleted: false, AutoSave: false } early && early.Model("codex") == "model-a", "intermediate save does not acknowledge");
             win.Close();
             win = OpenFresh();
             Check(((Grid)win.FindName("Options")).Visibility == Visibility.Visible, "closing on final page resumes guide next time");
-            for (int i = 0; i < 4; i++) Press("SaveButton");
+            for (int i = 0; i < 3; i++) Press("SaveButton");
             var completed = Preferences.Load(out _);
             Check(completed.SetupCompleted && completed.SetupVersion == Preferences.CurrentSetupVersion && completed.Model("codex") == "model-a" && !completed.AutoSave, "finish acknowledges and preserves settings");
             win.Close();
@@ -896,7 +962,7 @@ class Program
             win = OpenFresh();
             form = (StackPanel)win.FindName("Form");
             Choose("antigravity");
-            for (int i = 0; i < 3; i++) Press("SaveButton");
+            for (int i = 0; i < 2; i++) Press("SaveButton");
             var pair = ((Desktop.WorkspaceViewModel)win.DataContext).Skills();
             Check(pair.Length == 2 && pair.All(s => s.Source != "antigravity" && s.Target != "antigravity") &&
                 !Preferences.Load(out _).Selected("antigravity"), "save only the chosen pair and offer its two skills");

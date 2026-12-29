@@ -55,7 +55,9 @@ public static partial class Replies
             return "model";
         if (ContainsAny(s, "permission denied", "access denied", "forbidden", "403", "denied", "sandbox"))
             return "denied";
-        if (ContainsAny(s, "econnrefused", "econnreset", "etimedout", "connection timed out", "connection timeout", "connect timeout", "dns lookup", "enotfound", "network", "connection reset", "502", "503", "504"))
+        if (ContainsAny(s, "econnrefused", "econnreset", "etimedout", "connection timed out", "connection timeout", "connect timeout",
+                "dns lookup", "dns error", "enotfound", "no such host", "failed to lookup address", "os error 11001",
+                "stream disconnected", "connection refused", "network", "connection reset", "502", "503", "504"))
             return "network";
         if (ContainsAny(s, "timeout", "timed out", "deadline exceeded")) return "timeout";
         return "cli_error";
@@ -241,6 +243,8 @@ public static partial class Replies
 
         string? threadId = null;
         string? answer = null;
+        bool hasError = false;
+        string? pendingError = null;
 
         using var reader = new StringReader(jsonLines);
         while (reader.ReadLine() is { } line)
@@ -256,11 +260,20 @@ public static partial class Replies
             switch (type)
             {
                 case "error":
+                    hasError = true;
+                    pendingError = ExtractMessageField(root) ?? pendingError;
+                    break;
+
                 case "turn.failed":
                     var failure = ProtocolError("Codex", ExtractMessageField(root));
                     if (threadId != null && !string.IsNullOrWhiteSpace(answer))
                         failure.Data["partial"] = answer;
                     throw failure;
+
+                case "turn.completed":
+                    hasError = false;
+                    pendingError = null;
+                    break;
 
                 case "thread.started":
                     if (!TryGetString(root, "thread_id", out var id) || !IsValidUuid(id))
@@ -280,6 +293,14 @@ public static partial class Replies
                     }
                     break;
             }
+        }
+
+        if (hasError)
+        {
+            var failure = ProtocolError("Codex", pendingError);
+            if (threadId != null && !string.IsNullOrWhiteSpace(answer))
+                failure.Data["partial"] = answer;
+            throw failure;
         }
 
         if (threadId is null)

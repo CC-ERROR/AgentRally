@@ -52,7 +52,10 @@ internal sealed class CodexStreamParser : IAgentStreamParser
                 output.AppendLine(line);
                 return false;
             case "turn.started": return true;
-            case "turn.completed": Complete = true; return true;
+            case "turn.completed":
+                Complete = true;
+                output.AppendLine("""{"type":"turn.completed"}""");
+                return true;
             case "error": case "turn.failed":
                 Failed = true;
                 output.AppendLine(line);

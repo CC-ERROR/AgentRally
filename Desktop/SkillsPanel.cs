@@ -119,7 +119,7 @@ public partial class MainWindow
     Ui.Card SkillCard(StackPanel content) => new()
     {
         Content = content, Padding = new(16, 12, 16, 12), Margin = new(0, 0, 0, 10),
-        HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = Paint("Field"), BorderBrush = Paint("Line")
+        HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = Paint("Card"), BorderBrush = Paint("CardBorder")
     };
 
     DockPanel CopyLine(string text, bool example, bool highlight = false)
@@ -141,16 +141,85 @@ public partial class MainWindow
     async void CardModel(StackPanel card, SkillSetup skill, string? path)
     {
         string target = skill.Target;
+        var adapter = AgentRegistry.Get(target);
         var status = Caption(L("检测中…", "Checking…"), 12, "Muted");
         status.Margin = new(0, 4, 0, 6);
         card.Children.Add(status);
         var choose = ActionButton("", null);
         choose.HorizontalAlignment = HorizontalAlignment.Stretch;
-        choose.Background = Paint("Selected");
+        choose.Background = Paint("Control");
+        choose.BorderBrush = Paint("ControlBorder");
+        choose.BorderThickness = new(1);
         choose.Padding = new(10, 8, 10, 8);
         var menu = AttachModelMenu(choose);
-        card.Children.Add(Caption(L("使用模型", "Model"), 12, "Muted"));
-        card.Children.Add(choose);
+        if (adapter.EffortLevels.Count > 0)
+        {
+            var pair = new Grid();
+            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.7, GridUnitType.Star) });
+            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 96 });
+
+            var modelCol = new StackPanel();
+            modelCol.Children.Add(Caption(L("使用模型", "Model"), 12, "Muted"));
+            choose.Margin = new(0, 4, 0, 0);
+            modelCol.Children.Add(choose);
+            Grid.SetColumn(modelCol, 0);
+            pair.Children.Add(modelCol);
+
+            var effortCol = new StackPanel();
+            effortCol.Children.Add(Caption(L("思考强度", "Effort"), 12, "Muted"));
+            var effortChoose = ActionButton("", null);
+            effortChoose.Name = ControlName("CardEffort_", skill.Source + "_" + target);
+            effortChoose.HorizontalAlignment = HorizontalAlignment.Stretch;
+            effortChoose.Background = Paint("Control");
+            effortChoose.BorderBrush = Paint("ControlBorder");
+            effortChoose.BorderThickness = new(1);
+            effortChoose.Padding = new(10, 8, 10, 8);
+            effortChoose.Margin = new(0, 4, 0, 0);
+            var effortMenu = AttachModelMenu(effortChoose);
+            void PopulateEffort()
+            {
+                effortMenu.Items.Clear();
+                var selectedEffort = current.Effort(target);
+                foreach (var level in adapter.EffortLevels.Prepend(""))
+                {
+                    bool active = level.Equals(selectedEffort, StringComparison.OrdinalIgnoreCase);
+                    var item = new MenuItem
+                    {
+                        Header = EffortLabel(level, verbose: level.Length == 0),
+                        IsChecked = active,
+                        Icon = CheckMarkIcon(active)
+                    };
+                    item.Click += (_, _) =>
+                    {
+                        try
+                        {
+                            draft = current.Update(target, current.For(target) with { Effort = level });
+                            vm.Save();
+                            PopulateEffort();
+                        }
+                        catch (Exception ex) { draft = current; Notice(ex.Message); }
+                    };
+                    effortMenu.Items.Add(item);
+                }
+                var label = Caption(EffortLabel(selectedEffort) + "  ▾", 13);
+                label.TextWrapping = TextWrapping.NoWrap;
+                label.TextTrimming = TextTrimming.CharacterEllipsis;
+                effortChoose.Content = label;
+                effortChoose.ToolTip = L("思考强度：", "Reasoning effort: ") + EffortLabel(selectedEffort, verbose: true);
+            }
+            PopulateEffort();
+            effortCol.Children.Add(effortChoose);
+            Grid.SetColumn(effortCol, 2);
+            pair.Children.Add(effortCol);
+            card.Children.Add(pair);
+        }
+        else
+        {
+            card.Children.Add(Caption(L("使用模型", "Model"), 12, "Muted"));
+            choose.Margin = new(0, 4, 0, 0);
+            card.Children.Add(choose);
+        }
         void ConfigureTool() => ShowOptions(InGuide ? GuideStart + 1 : 2);
         void Populate(ModelOption[] models)
         {
@@ -238,7 +307,7 @@ public partial class MainWindow
                 tab.Name = ControlName("Tab_", host);
                 tab.Margin = new(0, 0, 8, 8);
                 tab.Content = AssistantLabel(host, AgentRegistry.Display(host), 13, host == activeHost ? "Link" : "Ink", false, 15);
-                if (host == activeHost) { tab.Background = Paint("Selected"); tab.Foreground = Paint("Link"); }
+                if (host == activeHost) { tab.Background = Paint("Selected"); tab.BorderBrush = Paint("ControlBorder"); tab.BorderThickness = new(1); tab.Foreground = Paint("Link"); }
                 tabs.Children.Add(tab);
             }
             panel.Children.Add(tabs);
@@ -296,7 +365,9 @@ public partial class MainWindow
                 location.ToolTip = skill.FileName;
                 card.Children.Add(location);
                 var model = current.Model(skill.Target);
-                card.Children.Add(Caption(L("使用模型  ", "Model  ") + (model.Length == 0 ? L("跟随工具默认值", "CLI default") : model), 13, "Muted"));
+                var effort = current.Effort(skill.Target);
+                var effortPart = effort.Length > 0 ? L("  ·  思考强度  ", "  ·  Effort  ") + EffortLabel(effort) : "";
+                card.Children.Add(Caption(L("使用模型  ", "Model  ") + (model.Length == 0 ? L("跟随工具默认值", "CLI default") : model) + effortPart, 13, "Muted"));
             }
             else CardModel(card, skill, vm.Find(skill.Target, current));
 
@@ -324,7 +395,9 @@ public partial class MainWindow
                 if (!settings || state == InstallState.Missing)
                 {
                     var button = ActionButton(state == InstallState.Missing ? L("安装技能", "Install skill") : L("更新 / 修复", "Update / repair"), () => ChangeSkills([skill]));
-                    button.Background = Paint("Selected");
+                    button.Background = Paint("Control");
+                    button.BorderBrush = Paint("ControlBorder");
+                    button.BorderThickness = new(1);
                     controls.Children.Add(button);
                 }
             }
@@ -333,7 +406,9 @@ public partial class MainWindow
                 var reinstall = ActionButton(L("重新安装", "Reinstall"), () => ChangeSkills([skill], reinstall: true));
                 reinstall.Name = ControlName("Reinstall_", skill.Source + "_" + skill.Target);
                 reinstall.ToolTip = L("读取已保存的配置，重新生成并替换此技能。", "Read saved settings and regenerate this skill.");
-                reinstall.Background = Paint("Selected");
+                reinstall.Background = Paint("Control");
+                reinstall.BorderBrush = Paint("ControlBorder");
+                reinstall.BorderThickness = new(1);
                 controls.Children.Add(reinstall);
                 controls.Children.Add(RemoveSkillButton(skill));
             }
@@ -427,6 +502,8 @@ public partial class MainWindow
         scan.Name = "RescanSkills";
         scan.ToolTip = L("重新读取已保存配置、CLI 路径和本机技能状态，不会发送提问。", "Reload settings, CLI paths and skill files offline.");
         scan.Background = Paint("Selected");
+        scan.BorderBrush = Paint("ControlBorder");
+        scan.BorderThickness = new(1);
         commands.Children.Add(scan);
         commands.Children.Add(TestButton());
         commands.Children.Add(guide);

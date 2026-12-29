@@ -140,7 +140,7 @@ public partial class MainWindow
             _ => L("删除对话…", "Delete conversation…")
         }, Glyph.Delete24, () => Delete(row));
         delete.InputGestureText = "Del";
-        delete.Foreground = new SolidColorBrush(Color.FromRgb(226, 77, 77));
+        delete.Foreground = Paint("Danger");
         return menu;
     }
 
@@ -226,7 +226,21 @@ public partial class MainWindow
         else EditLayout(tree => tree.PutFolder(row.Key, tree.Folders[row.Key] with { Name = name }));
     }
 
-    void Delete(LibraryRow row)
+    string FormatNativeCleanupWarning(IReadOnlyList<NativeSessionDeleteFailure> failures, bool cleared = false)
+    {
+        var zhTargets = string.Join("、", failures.Select(f => Assistants.Display(f.Target)).Distinct());
+        var enTargets = string.Join(", ", failures.Select(f => Assistants.Display(f.Target)).Distinct());
+        return cleared
+            ? L($"本地历史已清空，但有 {failures.Count} 个原生会话未能清理（{zhTargets}），悬停查看详情。",
+                $"Local history cleared, but {failures.Count} native session(s) could not be cleaned up ({enTargets}). Hover for details.")
+            : L($"本地记录已删除，但有 {failures.Count} 个原生会话未能清理（{zhTargets}），悬停查看详情。",
+                $"Local history deleted, but {failures.Count} native session(s) could not be cleaned up ({enTargets}). Hover for details.");
+    }
+
+    static string FormatNativeCleanupDetails(IReadOnlyList<NativeSessionDeleteFailure> failures) =>
+        string.Join("\n", failures.Select(f => $"{Assistants.Display(f.Target)} ({f.Session}): {f.Reason}"));
+
+    async void Delete(LibraryRow row)
     {
         if (row.Kind == RowType.Pinned || row.Key == ConversationTree.Inbox) return;
         bool Confirm(string text) => MessageBox.Show(this, text, L("确认删除", "Confirm deletion"),
@@ -240,16 +254,39 @@ public partial class MainWindow
         }
         var members = vm.Tree.Members(row);
         var totalTurns = members.Sum(m => vm.SessionTurnCount(m.Group));
-        var message = L($"永久删除「{row.Title}」在此文件夹下的 {members.Length} 个本地会话，共 {totalTurns} 轮问答？包含筛选隐藏的记录。此操作无法撤销，不影响原服务记录。",
-            $"Permanently delete “{row.Title}” in this folder, including filtered entries? {members.Length} local conversations, {totalTurns} turns. This cannot be undone. Provider history is unaffected.");
+        var message = L($"永久删除「{row.Title}」（{members.Length} 个协作会话，共 {totalTurns} 轮问答），并同步清理被调用 AI 的原生会话记录？包含筛选隐藏的记录。此操作无法撤销，不影响发起方原对话及项目文件。",
+            $"Permanently delete “{row.Title}” ({members.Length} {(members.Length == 1 ? "conversation" : "conversations")}, {totalTurns} {(totalTurns == 1 ? "turn" : "turns")}), including filtered entries, and also remove the recipient AI's native session data? This cannot be undone. Original host chats and project files are unaffected.");
         if (members.Any(m => vm.SessionHasRunning(m.Group))) message += L("\n删除不会停止正在运行的任务。", "\nRunning tasks will continue.");
         if (!Confirm(message)) return;
+        List<NativeSessionRef> removed;
         try
         {
             vm.Tree.Forget(members);
-            vm.StoreLayout(members, totalTurns);
-            Reload(true);
+            removed = vm.StoreLayout(members, totalTurns);
         }
-        catch (Exception ex) { Reload(true); Status.Text = ex.Message; }
+        catch (Exception ex) { Reload(true); Status.Text = ex.Message; return; }
+        await ReloadAsync(true);
+        if (removed.Count == 0 || !IsLoaded) return;
+        Status.Text = L("正在清理被调用方原生会话…", "Cleaning up recipient native sessions…");
+        Status.ToolTip = null;
+        try
+        {
+            var failures = await vm.DeleteNativeSessionsAsync(removed);
+            if (!IsLoaded) return;
+            if (failures.Count == 0)
+            {
+                Status.Text = L("已删除协作记录及对应原生会话", "Deleted conversation and native session data");
+                Status.ToolTip = null;
+            }
+            else
+            {
+                Status.Text = FormatNativeCleanupWarning(failures);
+                Status.ToolTip = FormatNativeCleanupDetails(failures);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded) { Status.Text = ex.Message; Status.ToolTip = null; }
+        }
     }
 }

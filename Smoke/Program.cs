@@ -13,6 +13,12 @@ if (args is ["--version"])
     Console.WriteLine(Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_VERSION") ?? "2.1.358 (Claude Code)");
     return 0;
 }
+if (args is ["conversations", "clean", "--yes", var cleanedId])
+{
+    var log = Environment.GetEnvironmentVariable("AGENT_RALLY_CLEAN_LOG");
+    if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, cleanedId + "\n");
+    return 0;
+}
 if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
 {
     bool codex = args[0] == "exec";
@@ -68,10 +74,23 @@ if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
         !prompt.EndsWith(task, StringComparison.Ordinal)) return 2;
     var expected = Environment.GetEnvironmentVariable("AGENT_RALLY_EXPECT_MODEL");
     if (expected != null && (!args.Contains("--model") || !args.Contains(expected))) return 3;
+    var expectedEffort = Environment.GetEnvironmentVariable("AGENT_RALLY_EXPECT_EFFORT");
+    if (expectedEffort != null)
+    {
+        int ei = Array.IndexOf(args, "--effort");
+        if (expectedEffort == "" ? ei >= 0 : (ei < 0 || ei + 1 >= args.Length || args[ei + 1] != expectedEffort)) return 24;
+    }
     var language = Environment.GetEnvironmentVariable("AGENT_RALLY_EXPECT_LANGUAGE");
     if (language != null && (!prompt.Contains(language, StringComparison.Ordinal) || args.Contains("--language"))) return 4;
     var preserve = Environment.GetEnvironmentVariable("AGENT_RALLY_EXPECT_PRESERVE");
     if (preserve != null && prompt.Contains("Keep code, commands") != (preserve == "yes")) return 5;
+    var ephemeralExpect = Environment.GetEnvironmentVariable("AGENT_RALLY_EXPECT_EPHEMERAL");
+    if (ephemeralExpect != null)
+    {
+        bool want = ephemeralExpect == "yes";
+        if (codex && args.Contains("--ephemeral") != want) return 22;
+        if (claude && args.Contains("--no-session-persistence") != want) return 23;
+    }
     var expectedId = Environment.GetEnvironmentVariable("AGENT_RALLY_TEST_SESSION") ?? id;
     var resume = Array.IndexOf(args, codex ? "resume" : claude ? "--resume" : "--conversation");
     var answer = resume < 0 ? "收到" : args[resume + 1] == expectedId ? "resumed" : "wrong ID";
@@ -198,15 +217,23 @@ try
         .Contains("source-session"), "invalid source session rejected");
     Check(Run(true, "ask", "codex", "--task", task, "--no-save").Contains("AGENT_RALLY_SESSION_ID=" + id)
         && !Directory.Exists(Path.Combine(root.FullName, "history")), "no-save creates no files");
+    var cleanLog = Path.Combine(root.FullName, "cleaned.log");
+    Environment.SetEnvironmentVariable("AGENT_RALLY_CLEAN_LOG", cleanLog);
+    Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_EPHEMERAL", "yes");
     foreach (var target in new[] { "codex", "antigravity", "claude" })
         Check(Run(true, "ask", target, "--no-project", "--task", "-", "--json", "--no-save").Contains("read-only"),
-            target + " chat uses an empty temporary directory");
+            target + " chat uses an empty temporary directory and ephemeral mode");
+    Check(File.Exists(cleanLog) && File.ReadAllText(cleanLog).Contains(id), "antigravity ephemeral turn cleans up provider conversation");
+    File.Delete(cleanLog);
+    Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_EPHEMERAL", null);
     foreach (var flag in new[] { "--write", "--review", "--cwd", "--resume", "--resume-last" })
     {
         string[] extra = flag is "--cwd" or "--resume" ? [flag, id] : [flag];
         Check(Run(false, ["ask", "codex", "--task", task, "--no-project", ..extra]).Contains("--no-project"), "no-project rejects " + flag);
     }
     Check(Run(false, "ask", "codex", "--task", task, "--resume", id, "--resume-last").Contains("--resume-last"), "cannot combine --resume and --resume-last");
+    Check(Run(false, "ask", "codex", "--task", task, "--new-session", "--resume", id).Contains("--new-session"), "cannot combine --new-session and --resume");
+    Check(Run(false, "ask", "codex", "--task", task, "--new-session", "--resume-last").Contains("--new-session"), "cannot combine --new-session and --resume-last");
     Check(Run(false, "ask", "codex", "--task", task, "--cwd", Path.Combine(root.FullName, "gone")).Contains("Invalid project directory"), "missing project never falls back");
     Check(Run(false, "ask", "codex", "--task", "--save").Contains("missing value"), "missing option value");
     var database = Path.Combine(root.FullName, "history", "AgentRally.db");
@@ -239,19 +266,39 @@ try
             File.WriteAllText(Path.Combine(rlFolder.FullName, "smoke-workspace"), "");
             File.WriteAllText(Path.Combine(rlFolder.FullName, "example.txt"), "base");
 
+            Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_EPHEMERAL", "no");
             var firstTurn = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originOne,
                 "--cwd", rlFolder.FullName, "--task", task, "--read-only", "--json");
+            Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_EPHEMERAL", null);
             using (var firstDoc = JsonDocument.Parse(firstTurn))
                 Check(!firstDoc.RootElement.GetProperty("resumed").GetBoolean() &&
                     firstDoc.RootElement.GetProperty("session_id").GetString() == rlSession,
-                    "resume-last initial turn starts new session");
+                    "project initial turn starts non-ephemeral new session");
+
+            var defaultResumed = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originOne,
+                "--cwd", rlFolder.FullName, "--task", task, "--read-only", "--json");
+            using (var defaultDoc = JsonDocument.Parse(defaultResumed))
+                Check(defaultDoc.RootElement.GetProperty("resumed").GetBoolean() &&
+                    defaultDoc.RootElement.GetProperty("answer").GetString() == "resumed",
+                    "default same-origin follow-up automatically resumes without --resume-last");
 
             var autoResumed = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originOne,
                 "--cwd", rlFolder.FullName, "--task", task, "--read-only", "--resume-last", "--json");
             using (var autoDoc = JsonDocument.Parse(autoResumed))
                 Check(autoDoc.RootElement.GetProperty("resumed").GetBoolean() &&
                     autoDoc.RootElement.GetProperty("answer").GetString() == "resumed",
-                    "resume-last automatically resumes matching same-origin session");
+                    "legacy --resume-last remains compatible");
+
+            var forcedNewId = Guid.NewGuid().ToString();
+            Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", forcedNewId);
+            var forcedNew = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originOne,
+                "--cwd", rlFolder.FullName, "--task", task, "--read-only", "--new-session", "--json");
+            using (var forcedNewDoc = JsonDocument.Parse(forcedNew))
+                Check(!forcedNewDoc.RootElement.GetProperty("resumed").GetBoolean() &&
+                    forcedNewDoc.RootElement.GetProperty("answer").GetString() == "收到" &&
+                    forcedNewDoc.RootElement.GetProperty("session_id").GetString() == forcedNewId,
+                    "--new-session forces a fresh session in the same origin");
+            Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", rlSession);
 
             Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", Guid.NewGuid().ToString());
             var diffOrigin = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originTwo,
@@ -281,7 +328,8 @@ try
             using (var recentDoc = JsonDocument.Parse(recentJson))
             {
                 var list = recentDoc.RootElement.GetProperty("sessions").EnumerateArray().ToArray();
-                Check(list.Length == 2 && list.Any(s => s.GetProperty("session_id").GetString() == rlSession && s.GetProperty("access").GetString() == "read-only") &&
+                Check(list.Length == 3 && list.Any(s => s.GetProperty("session_id").GetString() == rlSession && s.GetProperty("access").GetString() == "read-only") &&
+                    list.Any(s => s.GetProperty("session_id").GetString() == forcedNewId && s.GetProperty("access").GetString() == "read-only") &&
                     list.Any(s => s.GetProperty("access").GetString() == "workspace-write"),
                     "sessions --recent --json returns filtered recent sessions");
             }
@@ -321,18 +369,22 @@ try
     foreach (var privateDir in new[] { redirected, Path.GetDirectoryName(settings)! })
         Check(Run(false, "ask", "codex", "--task", task, "--cwd", privateDir).Contains("Invalid project directory"), "reject AgentRally storage as project");
     File.WriteAllText(settings, JsonSerializer.Serialize(new { Version = 2, Providers = new {
-        codex = new { TargetEnabled = true, HostEnabled = true, Model = "model-c" },
-        antigravity = new { TargetEnabled = true, HostEnabled = true, Model = "model-a" },
+        codex = new { TargetEnabled = true, HostEnabled = true, Model = "model-c", Effort = "high" },
+        antigravity = new { TargetEnabled = true, HostEnabled = true, Model = "model-a", Effort = "xhigh" },
         claude = new { TargetEnabled = false }
     } }));
-    foreach (var (provider, model) in new[] { ("codex", "model-c"), ("antigravity", "model-a") })
+    foreach (var (provider, model, effort) in new[] { ("codex", "model-c", "high"), ("antigravity", "model-a", "xhigh") })
     {
         Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_MODEL", model);
-        Check(Run(true, "ask", provider, "--task", task).Contains(id), provider + " configured model");
+        Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_EFFORT", effort);
+        Check(Run(true, "ask", provider, "--task", task).Contains(id), provider + " configured model and effort");
         Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_MODEL", "override");
-        Check(Run(true, "ask", provider, "--model", "override", "--task", task).Contains(id), provider + " per-call override");
+        Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_EFFORT", "low");
+        Check(Run(true, "ask", provider, "--model", "override", "--effort", "low", "--task", task).Contains(id), provider + " per-call model and effort override");
     }
+    Check(Run(false, "ask", "codex", "--effort", "bogus", "--task", task).Contains("effort"), "reject invalid reasoning effort");
     Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_MODEL", null);
+    Environment.SetEnvironmentVariable("AGENT_RALLY_EXPECT_EFFORT", null);
     var project = root.CreateSubdirectory("project");
     File.WriteAllText(Path.Combine(project.FullName, "smoke-workspace"), "");
     var edited = Path.Combine(project.FullName, "example.txt");

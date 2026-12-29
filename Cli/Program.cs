@@ -13,7 +13,7 @@ if (args.Length == 0 || args[0] == "--help")
         agent-rally-cli providers [--json]
         agent-rally-cli sessions --recent [--from ID] [--source-session UUID] [--target ID] [--cwd path] [--limit N] [--json]
         Source grouping: --from ID [--source-session UUID] [--source-title "original title"]
-        agent-rally-cli ask {string.Join("|", Assistants.All.Select(a => a.Id))} [--from ID] --task "prompt or - for stdin" [--cwd path|--no-project] [--resume UUID|--resume-last] [--model ID] [--language ui|auto|CODE] [--read-only|--write] [--review [--reviewer ID]] [--no-save|--save] [--json]
+        agent-rally-cli ask {string.Join("|", Assistants.All.Select(a => a.Id))} [--from ID] --task "prompt or - for stdin" [--cwd path|--no-project] [--resume UUID|--resume-last|--new-session] [--model ID] [--effort LEVEL] [--language ui|auto|CODE] [--read-only|--write] [--review [--reviewer ID]] [--no-save|--save] [--json]
         --no-project runs a new read-only conversation in a temporary folder. Never use it for project work.
         By default, only --write requests edits. --review requests one permitted read-only review. AgentRally saves plaintext Q&A locally by default. --no-save skips this turn.
         """);
@@ -35,7 +35,7 @@ try
             {
                 providers = Assistants.All.Select(a => new { id = a.Id, name = a.Name, path = Runner.Find(a.Id, settings),
                     host = a.CanHost && settings.For(a.Id).HostEnabled, target = a.Callable && settings.For(a.Id).TargetEnabled,
-                    model = settings.Model(a.Id), resume = a.CanResume,
+                    model = settings.Model(a.Id), effort = settings.Effort(a.Id), resume = a.CanResume,
                     edit = settings.Access(a) != "read-only", writeMode = settings.WriteMode(a) }),
                 codex = Runner.Find("codex", settings),
                 antigravity = Runner.Find("antigravity", settings),
@@ -141,8 +141,8 @@ try
     for (int i = 2; i < args.Length; i++)
     {
         var k = args[i];
-        if (k is "--no-project" or "--save" or "--no-save" or "--json" or "--write" or "--read-only" or "--review" or "--resume-last") options.Add(k, "yes");
-        else if ((k is "--from" or "--source-session" or "--source-title" or "--reviewer" or "--cwd" or "--resume" or "--task" or "--model" or "--language") && i + 1 < args.Length && !args[i + 1].StartsWith("--"))
+        if (k is "--no-project" or "--save" or "--no-save" or "--json" or "--write" or "--read-only" or "--review" or "--resume-last" or "--new-session") options.Add(k, "yes");
+        else if ((k is "--from" or "--source-session" or "--source-title" or "--reviewer" or "--cwd" or "--resume" or "--task" or "--model" or "--effort" or "--language") && i + 1 < args.Length && !args[i + 1].StartsWith("--"))
             options.Add(k, args[++i]);
         else throw new ArgumentException("Unknown option or missing value.");
     }
@@ -172,6 +172,9 @@ try
     if (options.ContainsKey("--reviewer") && (!review || reviewer == "")) throw new ArgumentException("--reviewer requires --review and a valid ID.");
     bool standalone = options.ContainsKey("--no-project");
     bool resumeLast = options.ContainsKey("--resume-last");
+    bool newSession = options.ContainsKey("--new-session");
+    if (newSession && (options.ContainsKey("--resume") || resumeLast))
+        throw new ArgumentException("Cannot combine --new-session with --resume or --resume-last.");
     if (resumeLast && options.ContainsKey("--resume"))
         throw new ArgumentException("Cannot combine --resume and --resume-last.");
     if (standalone && (review || options.ContainsKey("--write") || options.ContainsKey("--resume") || resumeLast || options.ContainsKey("--cwd")))
@@ -197,6 +200,10 @@ try
         throw new DirectoryNotFoundException("Invalid project directory. Reopen the real project and pass its absolute path with --cwd. Do not guess or retry.");
     var model = options.GetValueOrDefault("--model", settings.Model(args[1]));
     if (model.StartsWith('-') || model.Any(char.IsControl)) throw new ArgumentException("Invalid model.");
+    var effort = options.GetValueOrDefault("--effort", settings.Effort(args[1])).Trim().ToLowerInvariant();
+    if (effort.Length > 0 && (effort.StartsWith('-') || effort.Any(char.IsWhiteSpace) || effort.Any(char.IsControl) ||
+        (adapter.EffortLevels.Count > 0 && !adapter.EffortLevels.Contains(effort, StringComparer.OrdinalIgnoreCase))))
+        throw new ArgumentException("Invalid reasoning effort.");
     bool save = !options.ContainsKey("--no-save") && (settings.AutoSave || options.ContainsKey("--save"));
     var dir = settings.DataDirectory();
     using var db = save ? new History(dir) : null;
@@ -212,7 +219,7 @@ try
         if ((db ?? previous)?.CanResume(args[1], session, folder, write, source, sandboxShell, fullAccess) != true)
             throw new ArgumentException("Resume requires a previously saved session with the original target, caller, directory and access mode.");
     }
-    else if (resumeLast && adapter.CanResume && source.Length > 0 && origin.Length > 0)
+    else if (!standalone && !newSession && adapter.CanResume && source.Length > 0 && origin.Length > 0)
     {
         using var previous = !save && File.Exists(Path.Combine(dir, "AgentRally.db")) ? new History(dir, true) : null;
         var matched = (db ?? previous)?.FindResumableSession(args[1], folder, write, source, origin, sandboxShell, fullAccess, adapter.ValidSession);
@@ -220,7 +227,7 @@ try
     }
     var turn = new Turn(Guid.NewGuid().ToString(), args[1], session, folder,
         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), q, "", "进行中", model, Write: write, Source: source, Reviewer: reviewer,
-        SourceSessionId: origin, SourceSessionTitle: originTitle, SandboxShell: sandboxShell, FullAccess: fullAccess);
+        SourceSessionId: origin, SourceSessionTitle: originTitle, SandboxShell: sandboxShell, FullAccess: fullAccess, Ephemeral: standalone, Effort: effort);
     if (save) Console.Error.WriteLine("AgentRally: saving plaintext history locally. Use --no-save to skip a turn.");
     using var userStop = new CancellationTokenSource();
     using var finished = new CancellationTokenSource();

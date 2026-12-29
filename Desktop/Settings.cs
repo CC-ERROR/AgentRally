@@ -50,6 +50,8 @@ public partial class MainWindow
     {
         CancelProbes();
         priorRoles.Clear();
+        expandedTools.Clear();
+        expandedToolsInitialized = false;
         draft = current;
         Options.Visibility = Visibility.Collapsed;
         Library.IsEnabled = true;
@@ -99,9 +101,8 @@ public partial class MainWindow
                 return;
             }
             if (InGuide && section == GuideStart) { ShowOptions(section + 1); return; }
-            if (InGuide && section == GuideStart + 3) { FinishGuide(); return; }
+            if (InGuide && section == GuideStart + 2) { FinishGuide(); return; }
             SettingsLogic.ValidateProviders(draft, current, Chinese);
-            if (InGuide && section == GuideStart + 1) { ShowOptions(section + 1); return; }
             if (SettingsLogic.NeedsFullAccessConfirmation(draft, current))
             {
                 var names = string.Join(", ", SettingsLogic.FullAccessAssistantNames(draft));
@@ -112,20 +113,12 @@ public partial class MainWindow
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             }
             SettingsLogic.ValidateStorageDirectory(draft, current, Chinese);
-            var languageChanged = current.InterfaceLanguage() != draft.InterfaceLanguage();
             vm.Save();
             priorRoles.Clear();
             if (InGuide) { ShowOptions(section + 1); return; }
-            if (languageChanged)
-            {
-                var offset = SettingsScroll.VerticalOffset;
-                RenderSection();
-                SettingsScroll.ScrollToVerticalOffset(offset);
-            }
-            else ApplyAppearance();
             ErrorText.Text = "";
-            SavedText.Text = L("✓ 已保存", "✓ Saved");
-            savedTimer.Start();
+            LeaveOptions();
+            Status.Text = L("✓ 设置已保存", "✓ Settings saved");
         }
         catch (Exception ex) { ErrorText.Text = ex.Message; }
     }
@@ -156,6 +149,7 @@ public partial class MainWindow
         ClearSavedFeedback();
         CancelProbes();
         ApplyAppearance();
+        BackButton.Visibility = InGuide ? Visibility.Visible : Visibility.Collapsed;
         Back.Text = L("返回对话", "Back to sessions");
         SaveButton.IsEnabled = true;
         SaveButton.Content = L("保存", "Save");
@@ -251,9 +245,10 @@ public partial class MainWindow
         return combo;
     }
 
-    Ui.TextBox Field(string title, string value, Action<string> update, string? file = null, Button? choose = null)
+    Ui.TextBox Field(string title, string value, Action<string> update, string? file = null, Button? choose = null, Panel? container = null)
     {
-        var name = Caption(title, 13, "Muted"); name.Margin = new(0, 12, 0, 5); Form.Children.Add(name);
+        var host = container ?? Form;
+        var name = Caption(title, 13, "Muted"); name.Margin = new(0, 12, 0, 5); host.Children.Add(name);
         var panel = new DockPanel();
         var input = new Ui.TextBox { Text = value, PlaceholderText = L("使用工具默认模型", "Use CLI default"), Padding = new(8, 7, 8, 7), VerticalContentAlignment = VerticalAlignment.Center };
         System.Windows.Automation.AutomationProperties.SetName(input, title);
@@ -274,7 +269,9 @@ public partial class MainWindow
         var clear = ActionButton("×", input.Clear);
         clear.ToolTip = L("清空并使用默认值", "Clear override"); DockPanel.SetDock(clear, Dock.Right); panel.Children.Add(clear);
         panel.Children.Add(input);
-        Form.Children.Add(new Border { BorderBrush = Paint("Line"), BorderThickness = new(1), Background = Paint("Field"), CornerRadius = new(7), Padding = new(3), Child = panel });
+        var bg = container == null ? "Card" : "Field";
+        var border = container == null ? "CardBorder" : "Line";
+        host.Children.Add(new Border { BorderBrush = Paint(border), BorderThickness = new(1), Background = Paint(bg), CornerRadius = new(7), Padding = new(3), Child = panel });
         return input;
     }
 
@@ -344,6 +341,8 @@ public partial class MainWindow
         Form.Children.Add(new Border
         {
             Background = Paint("Bubble"),
+            BorderBrush = Paint("BubbleBorder"),
+            BorderThickness = new(1),
             CornerRadius = new(15),
             Padding = new(16, 10, 16, 10),
             HorizontalAlignment = HorizontalAlignment.Right,

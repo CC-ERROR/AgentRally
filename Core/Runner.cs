@@ -186,6 +186,8 @@ public static class Runner
                 throw new InvalidDataException($"{adapter.Name} stream ended before completion.");
             var (id, answer) = adapter.Parse(output);
             if (t.Session.Length > 0 && t.Session != id) throw new InvalidDataException("Unexpected session ID.");
+            if (t.Session.Length == 0 && (t.Ephemeral || review || !settings.AutoSave) && id.Length > 0)
+                await adapter.CleanupEphemeralSessionAsync(exe, id, CancellationToken.None);
             return t with { Session = id, Answer = answer, ActualModel = adapter.ReportedModel(output), State = "已完成" };
         }
         catch (Exception ex)
@@ -223,7 +225,40 @@ public static class Runner
         }
     }
 
-    static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken cancel)
+    public static async Task<List<NativeSessionDeleteFailure>> DeleteNativeSessionsAsync(
+        IEnumerable<NativeSessionRef> sessions,
+        Preferences settings,
+        Func<string, Preferences, string?>? find = null,
+        CancellationToken token = default)
+    {
+        var lookup = find ?? Find;
+        var groups = sessions
+            .Where(s => s.Target.Length > 0 && s.Session.Length > 0)
+            .DistinctBy(s => (s.Target, s.Session.ToLowerInvariant()))
+            .GroupBy(s => s.Target, StringComparer.Ordinal)
+            .ToArray();
+        if (groups.Length == 0) return [];
+        var failures = new System.Collections.Concurrent.ConcurrentBag<NativeSessionDeleteFailure>();
+        await Task.WhenAll(groups.Select(async group =>
+        {
+            if (!AgentRegistry.TryGet(group.Key, out var adapter)) return;
+            var exe = lookup(adapter!.Id, settings);
+            foreach (var item in group)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!adapter.ValidSession(item.Session)) continue;
+                var error = await adapter.DeleteNativeSessionAsync(exe, item.Session, token).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(error))
+                    failures.Add(new(item.Target, item.Session, error));
+            }
+        })).ConfigureAwait(false);
+        return failures
+            .OrderBy(f => f.Target, StringComparer.Ordinal)
+            .ThenBy(f => f.Session, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    internal static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken cancel)
     {
         var buffer = new char[4096];
         var sb = new StringBuilder();

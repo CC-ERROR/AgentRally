@@ -71,6 +71,7 @@ public interface IAgentAdapter
     bool CanHost { get; }
     bool Callable { get; }
     bool CanResume { get; }
+    IReadOnlyList<string> EffortLevels => [];
     string DefaultRoot(string home);
     IEnumerable<string> ExtraFolders();
     string SessionLink(string id);

@@ -8,6 +8,8 @@ namespace Desktop;
 
 public partial class MainWindow
 {
+    bool cleaning;
+
     void PrivacyPanel()
     {
         var toggle = new Ui.ToggleSwitch { IsChecked = draft.AutoSave };
@@ -26,7 +28,7 @@ public partial class MainWindow
             MarkdownView.OpenDirectory(current.DataDirectory(), Chinese, err => ErrorText.Text = err);
         }));
         Row(L("清空历史记录", "Clear history"),
-            L("仅清空当前数据库中的所有对话和分类，保留设置和技能。", "Clear all conversations and folders in this database. Keep settings and skills."),
+            L("清空当前数据库中的所有对话和分类，并清理对应的被调用方原生会话；保留设置、技能和发起方原对话。", "Clear all conversations and folders in this database and remove corresponding recipient native sessions. Keep settings, skills, and original host chats."),
             ActionButton(L("清空…", "Clear…"), () => RunCleanup(false, false, true)));
         var choices = new StackPanel { Visibility = Visibility.Collapsed };
         Row(L("卸载与清理", "Uninstall and clean up"),
@@ -52,8 +54,9 @@ public partial class MainWindow
         Form.Children.Add(choices);
     }
 
-    void RunCleanup(bool uninstall, bool settings, bool history)
+    async void RunCleanup(bool uninstall, bool settings, bool history)
     {
+        if (cleaning) return;
         if (draft != current)
         {
             ErrorText.Text = L("请先保存或放弃设置更改。", "Save or discard changes first.");
@@ -65,29 +68,45 @@ public partial class MainWindow
         if (uninstall && !Confirm(L("移除所有受管技能（含停用项）和固定入口，然后退出？手改文件、助手和项目文件会保留。",
             "Remove managed skills (including disabled ones) and the launcher, then exit? Custom files, assistants and projects are kept.") +
             "\n\n" + SkillLauncher.Entry + (settings ? "\n" + L("删除设置：", "Delete settings: ") + Preferences.FilePath : "") +
-            (history ? "\n" + L("同时清空当前历史记录。", "Also clear current history.") : ""))) return;
-        if (history && !Confirm(L("永久清空下列数据库中的全部对话、别名、置顶和分类，包括筛选隐藏项？此操作无法撤销。",
-            "Permanently clear all conversations, aliases, favorites and folders, including filtered items? This cannot be undone.") +
+            (history ? "\n" + L("同时清空当前历史记录及对应的被调用方原生会话。", "Also clear current history and corresponding recipient native sessions.") : ""))) return;
+        if (history && !Confirm(L("永久清空下列数据库中的全部对话、别名、置顶和分类（包括筛选隐藏项），并同步清理对应的被调用方原生会话？此操作无法撤销，不影响发起方原对话及项目文件。",
+            "Permanently clear all conversations, aliases, favorites and folders (including filtered items) in this database, and remove corresponding recipient native sessions? This cannot be undone. Original host chats and project files are unaffected.") +
             "\n\n" + Path.Combine(current.DataDirectory(), "AgentRally.db"))) return;
+        cleaning = true;
+        ErrorText.ToolTip = null;
+        ErrorText.Text = L("正在清理…", "Cleaning up…");
         try
         {
-            var skipped = vm.CleanUp(uninstall, settings, history);
+            var result = await vm.CleanUpAsync(uninstall, settings, history);
             if (!uninstall)
             {
                 vm.Refresh();
-                ErrorText.Text = L("当前历史记录已清空。", "Current history cleared.");
+                if (result.NativeFailures.Count == 0)
+                {
+                    ErrorText.Text = L("当前历史记录及对应原生会话已清空。", "Current history and native sessions cleared.");
+                    ErrorText.ToolTip = null;
+                }
+                else
+                {
+                    ErrorText.Text = FormatNativeCleanupWarning(result.NativeFailures, cleared: true);
+                    ErrorText.ToolTip = FormatNativeCleanupDetails(result.NativeFailures);
+                }
                 return;
             }
             var summary = L("清理后将退出。退出后可手动删除便携包文件。", "AgentRally will exit. You can then delete the portable package files.");
-            if (skipped.Count > 0) summary += "\n\n" + L("已跳过手改文件或冲突路径：", "Skipped modified files or conflicting paths:") +
-                "\n" + string.Join("\n", skipped);
+            if (result.Skipped.Count > 0) summary += "\n\n" + L("已跳过手改文件或冲突路径：", "Skipped modified files or conflicting paths:") +
+                "\n" + string.Join("\n", result.Skipped);
+            if (result.NativeFailures.Count > 0) summary += "\n\n" + L("以下被调用方原生会话未能清理：", "Could not clean up these recipient native sessions:") +
+                "\n" + FormatNativeCleanupDetails(result.NativeFailures);
             MessageBox.Show(this, summary, title, MessageBoxButton.OK, MessageBoxImage.Information);
             Application.Current.Shutdown();
         }
         catch (Exception ex)
         {
+            ErrorText.Text = "";
             MessageBox.Show(this, L("清理未完成，请检查以下提示。已完成的操作不会撤销。\n", "Cleanup incomplete. Completed steps are not undone.\n") +
                 ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+        finally { cleaning = false; }
     }
 }

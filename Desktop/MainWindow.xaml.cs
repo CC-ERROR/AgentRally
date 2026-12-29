@@ -282,60 +282,72 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ProjectRoot: projectRoot,
         OpenFileDirectory: path => OpenMarkdownFileDirectory(path, projectRoot));
 
-    FrameworkElement BuildAnswerHeader(string name, string rawAnswer)
+    FrameworkElement BuildAnswerHeader(Turn row, string name, bool includeCopy)
     {
-        var copyLabel = L("复制", "Copy");
-        var copiedLabel = L("已复制", "Copied");
-        var copyButton = new Ui.Button
+        var left = new StackPanel
         {
-            Tag = "CopyAnswerButton",
-            Content = copyLabel,
-            Appearance = Ui.ControlAppearance.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(8, 2, 8, 2),
-            FontFamily = FontFamily,
-            FontSize = 12,
-            Foreground = Paint("Muted"),
+            Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center
         };
-        AutomationProperties.SetName(copyButton, L("复制回答", "Copy answer"));
-
-        var feedbackTimer = new DispatcherTimer
+        left.Children.Add(AssistantLabel(row.Target, name, 14, "Ink", bold: true, iconSize: 16));
+        var model = row.ActualModel.Length > 0 ? row.ActualModel : row.Model;
+        if (model.Length > 0)
         {
-            Interval = CopyFeedbackDuration ?? TimeSpan.FromMilliseconds(1600)
-        };
-        feedbackTimer.Tick += (_, _) =>
-        {
-            feedbackTimer.Stop();
-            copyButton.Content = copyLabel;
-            copyButton.Foreground = Paint("Muted");
-        };
-        copyButton.Unloaded += (_, _) => feedbackTimer.Stop();
-        copyButton.Click += (_, _) =>
-        {
-            if (CopyMarkdownText(rawAnswer))
+            left.Children.Add(new TextBlock
             {
-                copyButton.Content = copiedLabel;
-                copyButton.Foreground = Paint("Success");
-                feedbackTimer.Stop();
-                feedbackTimer.Start();
-            }
-        };
-
-        var title = new TextBlock
-        {
-            Text = name,
-            Foreground = Paint("Ink"),
-            FontSize = 14,
-            FontWeight = FontWeights.Medium,
-            TextWrapping = TextWrapping.Wrap,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+                Text = model,
+                Foreground = Paint("Muted"),
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(9, 1, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+        }
 
         var dock = new DockPanel { Margin = new Thickness(0, 8, 0, 10) };
-        DockPanel.SetDock(copyButton, Dock.Right);
-        dock.Children.Add(copyButton);
-        dock.Children.Add(title);
+        if (includeCopy)
+        {
+            var copyLabel = L("复制", "Copy");
+            var copiedLabel = L("已复制", "Copied");
+            var copyButton = new Ui.Button
+            {
+                Tag = "CopyAnswerButton",
+                Content = copyLabel,
+                Appearance = Ui.ControlAppearance.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(8, 2, 8, 2),
+                FontFamily = FontFamily,
+                FontSize = 12,
+                Foreground = Paint("Muted"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            AutomationProperties.SetName(copyButton, L("复制回答", "Copy answer"));
+
+            var feedbackTimer = new DispatcherTimer
+            {
+                Interval = CopyFeedbackDuration ?? TimeSpan.FromMilliseconds(1600)
+            };
+            feedbackTimer.Tick += (_, _) =>
+            {
+                feedbackTimer.Stop();
+                copyButton.Content = copyLabel;
+                copyButton.Foreground = Paint("Muted");
+            };
+            copyButton.Unloaded += (_, _) => feedbackTimer.Stop();
+            copyButton.Click += (_, _) =>
+            {
+                if (CopyMarkdownText(row.Answer))
+                {
+                    copyButton.Content = copiedLabel;
+                    copyButton.Foreground = Paint("Success");
+                    feedbackTimer.Stop();
+                    feedbackTimer.Start();
+                }
+            };
+            DockPanel.SetDock(copyButton, Dock.Right);
+            dock.Children.Add(copyButton);
+        }
+        dock.Children.Add(left);
         return dock;
     }
 
@@ -377,12 +389,36 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         return button;
     }
 
-    List<UIElement> BuildTurnElements(Turn row, bool deferAnswer)
+    List<UIElement> BuildTurnElements(Turn row, bool deferAnswer, int turnNumber = 1, bool showTurnNumber = false)
     {
-        var elements = new List<UIElement>(6);
+        var elements = new List<UIElement>(7);
+        if (showTurnNumber && turnNumber > 1)
+            elements.Add(new System.Windows.Shapes.Rectangle
+            {
+                Height = 1,
+                Fill = Paint("Line"),
+                Margin = new(0, 4, 0, 14),
+                SnapsToDevicePixels = true
+            });
         if (row.ReviewState.Length > 0)
-            elements.Add(CreateLabel(L("回审 · ", "Review · ") + (row.Reviewer == "" ? "" : Assistants.Display(row.Reviewer) + " · ") +
-                (row.ReviewState switch { "completed" => L("已完成", "Completed"), "failed" => L("失败", "Failed"), _ => L("未执行", "Skipped") })));
+        {
+            var reviewText = L("回审 · ", "Review · ") + (row.Reviewer == "" ? "" : Assistants.Display(row.Reviewer) + " · ") +
+                (row.ReviewState switch { "completed" => L("已完成", "Completed"), "failed" => L("失败", "Failed"), _ => L("未执行", "Skipped") });
+            if (row.Reviewer.Length > 0)
+            {
+                var reviewRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 6, 0, 2) };
+                var icon = AssistantIcon(row.Reviewer, 14, "Muted");
+                if (icon is FrameworkElement fe) fe.Margin = new(0, 0, 6, 0);
+                reviewRow.Children.Add(icon);
+                reviewRow.Children.Add(new TextBlock
+                {
+                    Text = reviewText, Foreground = Paint("Muted"), FontSize = 12,
+                    FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center
+                });
+                elements.Add(reviewRow);
+            }
+            else elements.Add(CreateLabel(reviewText));
+        }
         var access = row.Access switch
         {
             "sandbox-shell" => L("文件编辑及沙箱命令", "File edits and sandbox commands"),
@@ -391,9 +427,38 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             "workspace-write" => L("工作区修改", "Workspace edit"),
             _ => L("只读复核", "Read only")
         };
-        var meta = CreateLabel($"{row.Time}     /     {State(row.State)}     {access}     {(row.ActualModel == "" ? row.Model : row.ActualModel)}");
-        turnAnchors[row.Key] = meta;
-        elements.Add(meta);
+        var metaParts = new List<string>(4);
+        if (showTurnNumber) metaParts.Add(L($"第 {turnNumber} 轮", $"Turn {turnNumber}"));
+        metaParts.Add(row.Time);
+        metaParts.Add(State(row.State));
+        metaParts.Add(access);
+        var metaText = new TextBlock
+        {
+            Text = string.Join("  ·  ", metaParts),
+            Foreground = Paint("Muted"),
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        FrameworkElement senderBadge = row.Source.Length > 0
+            ? AssistantLabel(row.Source, Assistants.Display(row.Source), 13, "Ink", bold: true, iconSize: 16)
+            : new TextBlock
+            {
+                Text = L("提问", "Request"),
+                Foreground = Paint("Muted"),
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        senderBadge.Margin = new Thickness(12, 0, 4, 0);
+        senderBadge.VerticalAlignment = VerticalAlignment.Center;
+        var metaDock = new DockPanel { Margin = new Thickness(0, 8, 0, 6) };
+        DockPanel.SetDock(senderBadge, Dock.Right);
+        metaDock.Children.Add(senderBadge);
+        metaDock.Children.Add(metaText);
+        turnAnchors[row.Key] = metaDock;
+        elements.Add(metaDock);
         if (row.State == "进行中") elements.Add(CreateStopButton(row.Key));
 
         var options = CreateRenderOptions(row.Folder);
@@ -401,9 +466,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             Child = MarkdownView.CreatePlainText(row.Question, options),
             Background = Paint("Bubble"),
+            BorderBrush = Paint("BubbleBorder"),
+            BorderThickness = new(1),
             CornerRadius = new(17),
             Padding = new(16, 10, 16, 10),
-            Margin = new(58, 6, 0, 17),
+            Margin = new(58, 4, 0, 17),
             HorizontalAlignment = HorizontalAlignment.Right
         });
 
@@ -411,7 +478,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var assistantName = Assistants.Display(row.Target);
         if (!hasAnswer)
         {
-            elements.Add(CreateLabel(assistantName, "Ink", 14));
+            elements.Add(BuildAnswerHeader(row, assistantName, includeCopy: false));
             var statusText = row.State == "进行中" ? L("等待回复…", "Waiting for a reply…") : L("未找到最终回复", "No final response");
             elements.Add(new Border
             {
@@ -425,7 +492,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
         else
         {
-            elements.Add(BuildAnswerHeader(assistantName, row.Answer));
+            elements.Add(BuildAnswerHeader(row, assistantName, includeCopy: true));
             var answerBorder = new Border
             {
                 Tag = "AnswerContent",
@@ -554,9 +621,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 insertIndex = 0;
             }
 
-            foreach (var row in older.Turns)
+            int olderStart = Math.Max(1, loadedSessionTotal - loadedTurns.Count + 1);
+            for (int i = 0; i < older.Turns.Count; i++)
             {
-                foreach (var el in BuildTurnElements(row, deferAnswer: false))
+                foreach (var el in BuildTurnElements(older.Turns[i], deferAnswer: false, turnNumber: olderStart + i, showTurnNumber: loadedSessionTotal > 1))
                     Body.Children.Insert(insertIndex++, el);
             }
 
@@ -629,8 +697,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         renderedGroup = t.Group;
 
         Heading.Text = t.Title;
-        Sub.Text = $"{t.Route}    ·    {page.TotalCount} {L("轮", page.TotalCount == 1 ? "turn" : "turns")}    ·    {State(t.State)}";
-        Sub.ToolTip = t.Folder + "\n" + t.Session;
+        var originLabel = vm.Tree.OriginTitle(t);
+        var originSuffix = originLabel.Length > 0 && originLabel != t.Title ? $"    ·    {L("来源", "From")}: {originLabel}" : "";
+        Sub.Text = $"{t.Route}    ·    {page.TotalCount} {L("轮", page.TotalCount == 1 ? "turn" : "turns")}    ·    {State(t.State)}{originSuffix}";
+        Sub.ToolTip = (originLabel.Length > 0 ? $"{L("来源对话：", "Source chat: ")}{originLabel}\n" : "") + t.Folder + "\n" + t.Session;
 
         if (hasMoreOlder)
         {
@@ -670,10 +740,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             }
         }
 
+        int startNumber = Math.Max(1, loadedSessionTotal - count + 1);
         for (int i = 0; i < count; i++)
         {
             bool defer = i < immediateStart || i > immediateEnd;
-            foreach (var el in BuildTurnElements(loadedTurns[i], defer))
+            foreach (var el in BuildTurnElements(loadedTurns[i], defer, turnNumber: startNumber + i, showTurnNumber: loadedSessionTotal > 1))
                 Body.Children.Add(el);
         }
 

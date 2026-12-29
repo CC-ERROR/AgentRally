@@ -10,6 +10,7 @@ public sealed record ProviderSettings
     public bool TargetEnabled { get; init; }
     public string Exe { get; init; } = "";
     public string Model { get; init; } = "";
+    public string Effort { get; init; } = "";
     public string SkillsRoot { get; init; } = "";
     public string AccessLimit { get; init; } = "inherit";
     public bool SandboxShell { get; init; }
@@ -55,6 +56,7 @@ public sealed record Preferences
     public ProviderSettings For(string id) => Providers.GetValueOrDefault(id) ?? Assistants.Get(id).Defaults;
     public bool Selected(string id) => For(id) is { HostEnabled: true } or { TargetEnabled: true };
     public string Model(string target) => For(target).Model;
+    public string Effort(string target) => For(target).Effort;
     // Only an explicit opt-in enables file tools.
     public bool FullAccess(Assistant a) => DelegationPermission == "full-access" && For(a.Id).TargetEnabled &&
         For(a.Id).AccessLimit == a.EditAccessLimit;
@@ -150,6 +152,11 @@ public sealed record Preferences
             var model = p.Model;
             if (model == null || model.StartsWith('-') || model.Any(char.IsControl))
                 throw new InvalidDataException("Invalid model ID.");
+            var effort = p.Effort;
+            if (effort == null || effort.StartsWith('-') || effort.Any(char.IsWhiteSpace) || effort.Any(char.IsControl) ||
+                (effort.Length > 0 && AgentRegistry.TryGet(id, out var adapter) && adapter!.EffortLevels.Count > 0 &&
+                 !adapter.EffortLevels.Contains(effort, StringComparer.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Invalid reasoning effort.");
         }
         foreach (var path in Providers.Values.SelectMany(p => new[] { p.Exe, p.SkillsRoot }).Append(Storage))
             if (path == null || (path.Length > 0 && (!Path.IsPathFullyQualified(path) || path.Any(char.IsControl))))

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.8.6-2563eb" alt="Version 0.8.6" />
+  <img src="https://img.shields.io/badge/version-0.8.7-2563eb" alt="Version 0.8.7" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20跨平台%20CLI-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
 </p>
@@ -20,7 +20,7 @@
   简体中文 ·
   <a href="https://github.com/CC-ERROR/AgentRally/releases/latest"><strong>下载 Windows x64 便携版</strong></a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
-  <a href="docs/V0.8.6.md">v0.8.6 说明</a> ·
+  <a href="docs/V0.8.7.md">v0.8.7 说明</a> ·
   <a href="docs/V0.8.md">会话管理</a>
 </p>
 
@@ -160,12 +160,12 @@ agent-rally-cli ask antigravity --write --task "修改 README.md 的安装步骤
 
 - 桌面端关闭时，记录仍由 CLI 自动写入；打开查看器时仅读取已有数据库，不会空建文件。
 - 按工作目录、原始对话和协作会话分层展示（缺少来源的旧会话直接列在项目下）。支持创建文件夹、拖拽整理、调整侧栏宽度、切换列表视图，以及按发起方 / 接收方 / 模型 / 任务类型组合筛选和搜索。
-- 右键左侧条目或悬停点击 **···** 可置顶、移动、复制链接或纯 ID、打开工作目录、导出 Markdown、重命名（`F2`）或删除（`Delete`）。删除文件夹保留会话；删除整组对话会删除该组下的全部本地记录（含筛选隐藏项）；删除卡在「进行中」的记录不会中止运行中的任务，也不会因晚到回复而复活。以上操作均不影响项目文件及助手原生聊天记录。
+- 右键左侧条目或悬停点击 **···** 可置顶、移动、复制链接或纯 ID、打开工作目录、导出 Markdown、重命名（`F2`）或删除（`Delete`）。删除文件夹保留会话；删除对话或整组对话会删除该范围内的全部本地记录（含筛选隐藏项），并同步清理被调用 AI 的对应原生会话资料（Codex 调用 `codex delete --force`，Antigravity 调用 `agy conversations clean --yes` 并清理 `~/.gemini/antigravity-cli/brain/<uuid>`，Claude Code 按精确 UUID 清理 `~/.claude` 下对应会话文件）；删除卡在「进行中」的记录不会中止运行中的任务，也不会因晚到回复而复活。以上操作均不影响发起方原对话、项目文件及已导出的 Markdown。
 - CLI 支持 `--from` 搭配 `--source-session UUID` 与 `--source-title "原始标题"` 用于本地分组；AgentRally 不会扫描助手的原生聊天数据库。
 
 ### 清空历史与卸载
 
-在 **设置 → 存储与隐私** 中选择 **清空…**，确认路径后清空当前数据库中的对话、别名、置顶和分类，包括筛选隐藏的对话。空数据库、其他历史目录、导出的 Markdown 和助手原生记录会保留。
+在 **设置 → 存储与隐私** 中选择 **清空…**，确认路径后清空当前数据库中的对话、别名、置顶和分类（包括筛选隐藏的对话），并同步清理这些记录对应的被调用方原生会话。空数据库、其他历史目录、导出的 Markdown 和发起方原对话会保留。
 
 1. 等待协作结束，退出其他便携版。需要留存的记录请先导出。
 2. 选择 **卸载与清理 → 选择清理项**。默认移除已配置的技能目录内由 AgentRally 管理的技能（含停用项）、固定入口和注册信息。手改文件和冲突路径会跳过。

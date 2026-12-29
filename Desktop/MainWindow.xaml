@@ -83,7 +83,7 @@
         <StackPanel x:Name="leaf" Margin="8,0,4,0">
          <TextBlock x:Name="title" Text="{Binding Title}" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis"/>
          <DockPanel Margin="0,3,0,0" TextElement.FontSize="11" TextElement.Foreground="{DynamicResource Muted}">
-          <TextBlock Text="{Binding Item.Time}" DockPanel.Dock="Right" Margin="5,0,0,0"/><TextBlock Text="{Binding Item.Route}" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{Binding Item.Time}" DockPanel.Dock="Right" Margin="5,0,0,0"/><TextBlock Text="{Binding Meta}" TextTrimming="CharacterEllipsis"/>
          </DockPanel>
         </StackPanel>
         <ui:Button x:Name="more" HorizontalAlignment="Right" VerticalAlignment="Top" Height="23" Width="25" Visibility="Collapsed"

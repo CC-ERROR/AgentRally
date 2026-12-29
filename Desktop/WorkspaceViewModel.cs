@@ -7,6 +7,8 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Desktop;
 
+public sealed record CleanupOutcome(List<string> Skipped, List<NativeSessionDeleteFailure> NativeFailures);
+
 public sealed class WorkspaceViewModel : ObservableObject
 {
     public IReadOnlyList<SessionSummary> Summaries { get; private set; } = [];
@@ -65,37 +67,50 @@ public sealed class WorkspaceViewModel : ObservableObject
         return SkillSetup.For(all, Home, SkillEntry);
     }
 
-    internal List<string> CleanUp(bool components, bool settings, bool history)
+    internal List<string> CleanUp(bool components, bool settings, bool history) =>
+        CleanUpAsync(components, settings, history).GetAwaiter().GetResult().Skipped;
+
+    internal async Task<CleanupOutcome> CleanUpAsync(bool components, bool settings, bool history, CancellationToken token = default)
     {
-        using var guard = ActivityGuard.Enter(true);
-        var fresh = Preferences.Load(out var problem);
-        if (problem != null) throw new InvalidDataException(problem);
-        if (Draft != Saved || JsonSerializer.Serialize(fresh) != JsonSerializer.Serialize(Saved))
-            throw new IOException(Saved.InterfaceLanguage() == "zh-CN" ? "设置已更改，请先保存或重新打开设置。" : "Settings changed. Save or reopen settings first.");
-        var skipped = new List<string>();
-        if (components)
+        List<string> skipped;
+        List<NativeSessionRef> removedSessions = [];
+        using (ActivityGuard.Enter(true))
         {
-            SkillLauncher.CheckOwner(CliPath, PublishedCliHash);
-            foreach (var skill in AllSkills())
+            var fresh = Preferences.Load(out var problem);
+            if (problem != null) throw new InvalidDataException(problem);
+            if (Draft != Saved || JsonSerializer.Serialize(fresh) != JsonSerializer.Serialize(Saved))
+                throw new IOException(Saved.InterfaceLanguage() == "zh-CN" ? "设置已更改，请先保存或重新打开设置。" : "Settings changed. Save or reopen settings first.");
+            skipped = new List<string>();
+            if (components)
             {
-                var state = skill.Inspect();
-                if (state == InstallState.Missing) continue;
-                // A valid managed file can belong to a different AGENT_RALLY_HOME.
-                if (state == InstallState.Conflict || (state == InstallState.Outdated && !skill.UsesLauncher()))
-                    skipped.Add(skill.FileName);
-                else skill.Uninstall();
+                SkillLauncher.CheckOwner(CliPath, PublishedCliHash);
+                foreach (var skill in AllSkills())
+                {
+                    var state = skill.Inspect();
+                    if (state == InstallState.Missing) continue;
+                    // A valid managed file can belong to a different AGENT_RALLY_HOME.
+                    if (state == InstallState.Conflict || (state == InstallState.Outdated && !skill.UsesLauncher()))
+                        skipped.Add(skill.FileName);
+                    else skill.Uninstall();
+                }
+                SkillLauncher.Unregister(CliPath, PublishedCliHash);
             }
-            SkillLauncher.Unregister(CliPath, PublishedCliHash);
+            if (history) removedSessions = History.Clear(Saved.DataDirectory());
+            if (settings && File.Exists(Preferences.FilePath))
+            {
+                if (File.GetAttributes(Preferences.FilePath).HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException($"Linked settings file: {Preferences.FilePath}");
+                File.Delete(Preferences.FilePath);
+            }
         }
-        if (history) History.Clear(Saved.DataDirectory());
-        if (settings && File.Exists(Preferences.FilePath))
-        {
-            if (File.GetAttributes(Preferences.FilePath).HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException($"Linked settings file: {Preferences.FilePath}");
-            File.Delete(Preferences.FilePath);
-        }
-        return skipped;
+        var failures = removedSessions.Count > 0
+            ? await DeleteNativeSessionsAsync(removedSessions, token).ConfigureAwait(false)
+            : [];
+        return new(skipped, failures);
     }
+
+    public Task<List<NativeSessionDeleteFailure>> DeleteNativeSessionsAsync(IEnumerable<NativeSessionRef> sessions, CancellationToken token = default) =>
+        Runner.DeleteNativeSessionsAsync(sessions, Saved, Find, token);
 
     public IEnumerable<SkillSetup> DisabledSkills()
     {
@@ -186,15 +201,17 @@ public sealed class WorkspaceViewModel : ObservableObject
 
     internal ConversationTree Tree { get; private set; } = new(Array.Empty<SessionSummary>(), new(), true);
 
-    internal void StoreLayout(IReadOnlyList<Turn>? remove = null, int? expected = null)
+    internal List<NativeSessionRef> StoreLayout(IReadOnlyList<Turn>? remove = null, int? expected = null)
     {
         var json = JsonSerializer.Serialize(Tree.Layout);
-        if (json == savedLayout && remove == null) return;
+        if (json == savedLayout && remove == null) return [];
         using var db = new History(Saved.DataDirectory());
-        if (remove != null) db.DeleteSessions(remove, savedLayout, json, expected);
+        List<NativeSessionRef> removed = [];
+        if (remove != null) removed = db.DeleteSessions(remove, savedLayout, json, expected);
         else db.SaveLayout(savedLayout, json);
         savedLayout = json;
         revision++;
+        return removed;
     }
 
     record Snapshot(List<SessionSummary> Summaries, FilterFacets Facets, string Layout, ConversationTree Tree, int TotalTurns);

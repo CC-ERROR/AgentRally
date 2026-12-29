@@ -19,7 +19,7 @@ internal sealed class LibraryLayout
 
 internal enum RowType { Folder, Origin, Session, Pinned }
 internal record LibraryRow(RowType Kind, string Key, string Title, int Depth, string Folder,
-    int Count = 0, bool Expanded = false, Turn? Item = null, string Tip = "", bool Shortcut = false)
+    int Count = 0, bool Expanded = false, Turn? Item = null, string Tip = "", bool Shortcut = false, string Meta = "")
 {
     public Thickness Indent => new(Math.Min(Depth, 5) * 14, 0, 0, 0);
     public string Arrow => Expanded ? "▾" : "▸";
@@ -44,10 +44,12 @@ internal sealed class ConversationTree
     readonly Dictionary<string, string> paths = new();
     readonly Dictionary<string, SessionSummary> summaries = new();
     readonly string pinnedLabel;
+    readonly bool chinese;
 
     public ConversationTree(IEnumerable<Turn> turns, LibraryLayout layout, bool chinese)
     {
         Layout = layout;
+        this.chinese = chinese;
         pinnedLabel = chinese ? "已置顶" : "Pinned";
         Folders = new(layout.Folders) { [Inbox] = new(chinese ? "未分类" : "Unfiled") };
         var firstTurns = new Dictionary<string, Turn>();
@@ -72,6 +74,7 @@ internal sealed class ConversationTree
     public ConversationTree(IReadOnlyList<SessionSummary> items, LibraryLayout layout, bool chinese)
     {
         Layout = layout;
+        this.chinese = chinese;
         pinnedLabel = chinese ? "已置顶" : "Pinned";
         Folders = new(layout.Folders) { [Inbox] = new(chinese ? "未分类" : "Unfiled") };
         foreach (var s in items) summaries[s.Latest.Group] = s;
@@ -203,8 +206,28 @@ internal sealed class ConversationTree
     {
         var result = new List<LibraryRow>();
         bool Open(string key) => filtering || !Layout.Collapsed.Contains(key);
-        void Leaf(Turn t, int depth, bool shortcut = false) => result.Add(new(RowType.Session, t.Group, t.DisplayTitle, depth,
-            Location(t), Item: t, Tip: t.Title + "\n" + t.Route + "\n" + t.Folder, Shortcut: shortcut));
+        void Leaf(Turn t, int depth, bool shortcut = false)
+        {
+            var turns = TurnCount(t.Group);
+            var stateTag = IsRunning(t.Group)
+                ? (chinese ? "进行中" : "Running")
+                : t.State is "" or "已完成" ? "" : (chinese ? t.State : t.State switch
+                {
+                    "失败" => "Failed",
+                    "已取消" => "Cancelled",
+                    "已超时" => "Timed out",
+                    "网络错误" => "Network error",
+                    _ => t.State
+                });
+            var parts = new List<string>(3) { t.Route };
+            if (turns > 1) parts.Add(chinese ? $"{turns} 轮" : $"{turns} turns");
+            if (stateTag.Length > 0) parts.Add(stateTag);
+            var meta = string.Join(" · ", parts);
+            var originTitle = OriginTitle(t);
+            var tip = t.Title + "\n" + meta + (originTitle.Length > 0 && originTitle != t.Title ? $"\n{(chinese ? "来源：" : "From: ")}{originTitle}" : "") + "\n" + t.Folder;
+            result.Add(new(RowType.Session, t.Group, t.DisplayTitle, depth,
+                Location(t), Item: t, Tip: tip, Shortcut: shortcut, Meta: meta));
+        }
         if (Layout.Flat)
         {
             foreach (var t in sessions) Leaf(t, 0);
@@ -238,16 +261,7 @@ internal sealed class ConversationTree
                     Tip: paths.GetValueOrDefault(id, Breadcrumb(id))));
                 if (!Open(id)) continue;
                 Visit(id, depth + 1);
-                foreach (var group in members[id].GroupBy(t => Origin(t) == "" ? t.Group : Origin(t)))
-                {
-                    var t = group.First();
-                    if (Origin(t) == "") { Leaf(t, depth + 1); continue; }
-                    var name = OriginTitle(t);
-                    bool expanded = Open(Branch(t));
-                    result.Add(new(RowType.Origin, group.Key, name, depth + 1, id, group.Count(), expanded,
-                        Tip: name + "\n" + t.SourceLink));
-                    if (expanded) foreach (var child in group) Leaf(child, depth + 2);
-                }
+                foreach (var t in members[id]) Leaf(t, depth + 1);
             }
         }
         Visit("", 0);

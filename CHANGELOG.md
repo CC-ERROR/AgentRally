@@ -2,6 +2,15 @@
 
 All notable changes to AgentRally are documented in this file. Detailed per-release notes remain available under [`docs/`](docs/).
 
+## [0.8.7]
+
+- **Light theme polish & desktop UX**: refined Codex-inspired light-mode palette (`Page` / `Side` / `Card` / `Control` surface hierarchy, aligned hover/selected states, crisper bubbles and Markdown contrast); simplified the sidebar to a pure 2-level folder-session tree with multi-turn counts and non-completed status tags; added sender/recipient assistant icons and model labels to conversation turns with multi-turn numbering and dividers; hid the redundant Settings back button so Save/Cancel returns directly to chat.
+- **3-step onboarding & Connections accordion**: streamlined first-run setup from 4 steps to 3 (Assistants → Tools & access → Skills) with compact CLI probe cards, a quick `Send only` toggle when a CLI is missing, and a transparent one-click `Install CLI` action for Antigravity (`agy`); redesigned Settings → Connections into scalable collapsible accordion rows.
+- **Reasoning effort (`--effort`)**: added per-assistant reasoning effort settings (`ProviderSettings.Effort`), side-by-side Model + Effort pickers in Connections and skill cards, and `agent-rally-cli ask --effort` override across Codex, Antigravity, and Claude Code.
+- **Default same-origin auto-resume, ephemeral one-shots & workflow templates**: project tasks now auto-resume the latest matching same-origin session by default (with `--new-session` to start fresh); disposable turns (`--no-project`, `--review`, `--no-save`) run ephemerally (`codex --ephemeral`, `claude --no-session-persistence`, best-effort `agy conversations clean`); rewrote managed skill templates around independent opinions, delegated edits + iterative fixes, and bounded multi-AI consensus discussions, plus improved Codex transient stream-error recovery and network error classification.
+- **Unified recipient native session cleanup on delete & clear**: deleting a conversation/group or clearing history (including via Uninstall & clean up) now removes both `AgentRally.db` records and the corresponding recipient AI's native session data (`codex delete --force`, `agy conversations clean --yes` plus `~/.gemini/antigravity-cli/brain/<uuid>`, and exact-UUID file cleanup under `~/.claude` for Claude Code), while leaving original host chats and project files untouched and reporting any non-blocking cleanup failures in the UI.
+- Full notes: [docs/V0.8.7.md](docs/V0.8.7.md)
+
 ## [0.8.6]
 
 - **Reading & filtering UX**: preserve scroll position on same-session refresh (with near-bottom auto-follow), one-click raw Markdown copy on every non-empty assistant answer header, 5-level `Access` filter (`read-only` / `file-edit` / `workspace-write` / `sandbox-shell` / `full-access`), unified safe Explorer directory opening (`UseShellExecute = false`), and early exit for task-stop polling.

@@ -63,7 +63,7 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
             .Replace("{{limit}}", spec.RenderSkillPromptHint())
             .Replace("\nagent-rally-cli ", "\n" + PowerShellCommand)
             .Replace("{{bash}}", "Bash 等效命令 / Bash equivalents (pipe UTF-8 stdin)\n" +
-                $"~~~bash\n{bash} language --json\n# No project / 无项目\n{bash} ask {Target} --from {Source} --no-project --task - --read-only --json\n# Verified project only / 仅在已确认的项目中\n{bash} ask {Target} --from {Source} --cwd \"$PWD\" --task - --read-only --json\n~~~");
+                $"~~~bash\n{bash} language --json\n# Project (default, auto-resumes; add --new-session for a fresh topic) / 项目内（默认自动续聊；新话题加 --new-session）\n{bash} ask {Target} --from {Source} --cwd \"$PWD\" --task - --read-only --json\n# Only when no project is open / 仅当未打开任何项目时\n{bash} ask {Target} --from {Source} --no-project --task - --read-only --json\n~~~");
     }
     void CheckRoute()
     {

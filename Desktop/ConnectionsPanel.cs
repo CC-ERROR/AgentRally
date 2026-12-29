@@ -9,6 +9,20 @@ public partial class MainWindow
 {
     readonly Dictionary<string, (string Path, DateTime Until, ToolReport Report)> modelCache = new();
     readonly List<System.Threading.CancellationTokenSource> probes = new();
+    readonly HashSet<string> expandedTools = new(StringComparer.Ordinal);
+    bool expandedToolsInitialized;
+
+    string EffortLabel(string level, bool verbose = false) => level.ToLowerInvariant() switch
+    {
+        "" => verbose ? L("跟随工具默认", "CLI default") : L("跟随默认", "Default"),
+        "none" => L("关闭", "None"),
+        "low" => L("低", "Low"),
+        "medium" => L("中", "Medium"),
+        "high" => L("高", "High"),
+        "xhigh" => L("极高", "Extra high"),
+        "max" => L("最高", "Max"),
+        _ => level
+    };
 
     void CancelProbes()
     {
@@ -60,37 +74,141 @@ public partial class MainWindow
         return label;
     }
 
-    void ToolField(Assistant assistant)
+    const string AgyInstallCommand = "irm https://antigravity.google/cli/install.ps1 | iex";
+
+    async Task RunAgyCliInstallAsync(TextBlock status, Button trigger, Action onCompleted)
+    {
+        var message = L(
+            $"将打开 PowerShell 执行官方安装脚本：\n\n{AgyInstallCommand}\n\n安装完成后可按提示登录，关闭窗口后会自动重新检测。继续？",
+            $"Open PowerShell and run the official installer:\n\n{AgyInstallCommand}\n\nSign in if prompted. AgentRally will detect again after the window closes. Continue?");
+        if (MessageBox.Show(this, message, L("一键安装 Antigravity CLI", "Install Antigravity CLI"),
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) != MessageBoxResult.Yes)
+            return;
+        trigger.IsEnabled = false;
+        status.Foreground = Paint("Muted");
+        status.Text = L("正在 PowerShell 中安装 Antigravity CLI…", "Installing Antigravity CLI in PowerShell…");
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoExit -Command \"{AgyInstallCommand}\"",
+                UseShellExecute = true
+            });
+            if (process != null) await process.WaitForExitAsync();
+            if (IsLoaded) onCompleted();
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                status.Foreground = Paint("Warning");
+                status.Text = L("无法启动 PowerShell：", "Could not launch PowerShell: ") + ex.Message;
+            }
+        }
+        finally
+        {
+            if (IsLoaded) trigger.IsEnabled = true;
+        }
+    }
+
+    void ToolField(Assistant assistant, Panel container, Action<string?, string?>? onMetaUpdate = null)
     {
         var target = assistant.Id;
         string file = assistant.Command + ".exe";
         string key = assistant.EnvKey;
         var input = Field(L("命令行工具 ", "Command-line tool ") + file, draft.For(target).Exe,
-            value => draft = draft.Update(target, draft.For(target) with { Exe = value }), file);
+            value => draft = draft.Update(target, draft.For(target) with { Exe = value }), file, container: container);
+        input.Name = ControlName("Exe_", target);
         var status = Caption("", 13);
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
-        var row = new DockPanel();
+        var row = new DockPanel { Margin = new(0, 4, 0, 0) };
         DockPanel.SetDock(actions, Dock.Right);
         row.Children.Add(actions);
         row.Children.Add(status);
-        Form.Children.Add(row);
+        container.Children.Add(row);
         var guide = ActionButton(L("安装指南 ↗", "Install guide ↗"), () =>
         {
             var url = assistant.InstallUrl;
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
             catch (Exception) { status.Text = url; }
         });
+        Button? installCli = null;
+        if (target == "antigravity")
+        {
+            installCli = ActionButton(L("一键安装 CLI", "Install CLI"), null);
+            installCli.Name = "InstallCli_antigravity";
+            installCli.Background = Paint("Control");
+            installCli.BorderBrush = Paint("ControlBorder");
+            installCli.BorderThickness = new(1);
+            installCli.Margin = new(0, 0, 4, 0);
+            actions.Children.Add(installCli);
+        }
         var refresh = ActionButton(L("重新检测", "Detect again"), null);
+        refresh.Name = ControlName("RefreshTool_", target);
         actions.Children.Add(guide);
         actions.Children.Add(refresh);
         var choose = ActionButton(L("选择模型  ▾", "Choose model  ▾"), null);
+        choose.Name = ControlName("ChooseModel_", target);
+
+        Panel modelHost = container;
+        if (assistant.EffortLevels.Count > 0)
+        {
+            var pair = new Grid();
+            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 148 });
+            var leftCol = new StackPanel();
+            Grid.SetColumn(leftCol, 0);
+            pair.Children.Add(leftCol);
+            var rightCol = new StackPanel();
+            Grid.SetColumn(rightCol, 2);
+            var effortTitle = Caption(L("思考强度", "Reasoning effort"), 13, "Muted");
+            effortTitle.Margin = new(0, 12, 0, 5);
+            rightCol.Children.Add(effortTitle);
+            var effortValues = assistant.EffortLevels.Prepend("").ToArray();
+            var effortLabels = effortValues.Select(v => EffortLabel(v, verbose: true)).ToArray();
+            var currentEffort = draft.Effort(target);
+            int effortIndex = Math.Max(0, Array.FindIndex(effortValues, v => v.Equals(currentEffort, StringComparison.OrdinalIgnoreCase)));
+            var effortBox = new ComboBox
+            {
+                Name = ControlName("Effort_", target),
+                ItemsSource = effortLabels,
+                SelectedIndex = effortIndex,
+                Height = 40,
+                FontSize = 13,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            effortBox.SelectionChanged += (_, _) =>
+            {
+                if (effortBox.SelectedIndex < 0) return;
+                draft = draft.Update(target, draft.For(target) with { Effort = effortValues[effortBox.SelectedIndex] });
+                onMetaUpdate?.Invoke(null, null);
+            };
+            rightCol.Children.Add(effortBox);
+            pair.Children.Add(rightCol);
+            container.Children.Add(pair);
+            modelHost = leftCol;
+        }
+
+        string? detectedDefaultModel = null;
+        string? detectedState = null;
         var model = Field(L("默认模型（可选）", "Default model (optional)"), draft.Model(target),
-            value => draft = draft.Update(target, draft.For(target) with { Model = value }), choose: choose);
+            value =>
+            {
+                draft = draft.Update(target, draft.For(target) with { Model = value });
+                onMetaUpdate?.Invoke(detectedDefaultModel, detectedState);
+            }, choose: choose, container: modelHost);
+        model.Name = ControlName("Model_", target);
         var menu = AttachModelMenu(choose);
         model.ToolTip = L("可直接输入模型 ID", "You can type a model ID here");
 
-        void Populate(ModelOption[] models) => model.PlaceholderText =
-            ModelMenu(menu, models, draft.Model(target), id => { model.Text = id; Populate(models); }, () => { model.Focus(); model.SelectAll(); });
+        void Populate(ModelOption[] models)
+        {
+            detectedDefaultModel = models.FirstOrDefault(m => m.IsDefault)?.Name;
+            model.PlaceholderText = ModelMenu(menu, models, draft.Model(target), id => { model.Text = id; Populate(models); }, () => { model.Focus(); model.SelectAll(); });
+            onMetaUpdate?.Invoke(detectedDefaultModel, detectedState);
+        }
 
         System.Threading.CancellationTokenSource? pending = null;
         async void Refresh(bool force)
@@ -104,9 +222,12 @@ public partial class MainWindow
             if (overridden && path != null) error ??= SettingsLogic.ValidateToolPath(path, file, Chinese);
             input.PlaceholderText = path ?? L($"自动查找 {file}", $"Auto-detect {file}");
             input.ToolTip = path ?? file;
-            guide.Visibility = path == null || error != null ? Visibility.Visible : Visibility.Collapsed;
+            bool missingOrError = path == null || error != null;
+            guide.Visibility = missingOrError ? Visibility.Visible : Visibility.Collapsed;
+            if (installCli != null) installCli.Visibility = missingOrError ? Visibility.Visible : Visibility.Collapsed;
             refresh.IsEnabled = true;
             status.Foreground = Paint("Warning");
+            detectedState = missingOrError ? L("未找到 CLI", "CLI missing") : null;
             Populate([]);
             if (path == null || error != null)
             {
@@ -123,8 +244,9 @@ public partial class MainWindow
             }
             void Show(ToolReport report)
             {
-                Populate(report.Models);
                 var count = report.Models.Length;
+                detectedState = report.SignedIn ? L("已登录", "Signed in") : L("未确认登录", "Sign-in unconfirmed");
+                Populate(report.Models);
                 if (!report.SignedIn || count == 0) status.Foreground = Paint("Warning");
                 status.Text = prefix + report.Version + (report.SignedIn ? L(" · 已登录", " · Signed in") : L(" · 未确认登录", " · Sign-in unconfirmed")) +
                     (count > 0 ? L($" · {count} 个模型选项", count == 1 ? " · 1 model option" : $" · {count} model options") : L(" · 未获取到模型，可手动输入 ID", " · No models found. Enter an ID manually."));
@@ -143,6 +265,8 @@ public partial class MainWindow
             {
                 if (request.IsCancellationRequested) return;
                 status.Foreground = Paint("Warning");
+                detectedState = L("检测失败", "Check failed");
+                onMetaUpdate?.Invoke(detectedDefaultModel, detectedState);
                 status.Text = prefix + L("检测失败，请重试或手动输入模型 ID。", "Detection failed. Retry or type a model ID.");
             }
             finally
@@ -151,6 +275,7 @@ public partial class MainWindow
                 if (pending == request) { pending = null; refresh.IsEnabled = true; }
             }
         }
+        if (installCli != null) installCli.Click += async (_, _) => await RunAgyCliInstallAsync(status, installCli, () => Refresh(true));
         refresh.Click += (_, _) => Refresh(true);
         input.TextChanged += (_, _) => Refresh(false);
         Refresh(false);
@@ -158,59 +283,291 @@ public partial class MainWindow
 
     void ToolsPanel()
     {
-        var assistants = AgentRegistry.All.Where(a => !InGuide || draft.Selected(a.Id)).ToArray();
-        var roles = new UniformGrid { Columns = Math.Clamp(assistants.Length, 1, 3), Margin = new(0, 0, 0, 8) };
-        Form.Children.Add(roles);
+        var assistants = AgentRegistry.All.ToArray();
+        if (!expandedToolsInitialized)
+        {
+            expandedToolsInitialized = true;
+            var initial = assistants.FirstOrDefault(a => draft.Selected(a.Id))?.Id ?? assistants.FirstOrDefault()?.Id;
+            if (initial != null) expandedTools.Add(initial);
+        }
         foreach (var a in assistants)
         {
             var id = a.Id;
             var config = draft.For(id);
             bool active = config.HostEnabled || config.TargetEnabled;
-            var box = new StackPanel();
-            var header = new DockPanel();
-            if (!active)
+            bool expanded = expandedTools.Contains(id);
+
+            var chevron = Caption(expanded ? "▾" : "▸", 13, "Muted");
+            chevron.Width = 18;
+            var summary = Caption("", 12, "Muted");
+            summary.TextWrapping = TextWrapping.NoWrap;
+            summary.TextTrimming = TextTrimming.CharacterEllipsis;
+            summary.HorizontalAlignment = HorizontalAlignment.Right;
+
+            string? lastDefaultModel = null;
+            string? lastProbeState = null;
+            void UpdateSummary(string? defaultModel = null, string? probeState = null)
             {
-                var badge = Caption(L("未启用", "Disabled"), 11, "Muted");
-                badge.VerticalAlignment = VerticalAlignment.Center;
-                DockPanel.SetDock(badge, Dock.Right);
-                header.Children.Add(badge);
+                if (defaultModel != null) lastDefaultModel = defaultModel;
+                if (probeState != null) lastProbeState = probeState;
+                var latest = draft.For(id);
+                var role = (latest.HostEnabled, latest.TargetEnabled) switch
+                {
+                    (true, true) => L("双向", "Send & receive"),
+                    (true, false) => L("仅发起", "Send only"),
+                    (false, true) => L("仅接收", "Receive only"),
+                    _ => L("未启用", "Disabled")
+                };
+                var parts = new List<string>(4) { role };
+                if (latest.TargetEnabled && a.Callable)
+                {
+                    var m = latest.Model.Length > 0 ? latest.Model : (lastDefaultModel ?? L("默认模型", "CLI default"));
+                    parts.Add(m);
+                    if (latest.Effort.Length > 0) parts.Add(EffortLabel(latest.Effort));
+                    if (!string.IsNullOrEmpty(lastProbeState)) parts.Add(lastProbeState);
+                }
+                summary.Text = string.Join(" · ", parts);
             }
-            header.Children.Add(AssistantLabel(id, a.Name, 15, active ? "Ink" : "Muted", true, 18));
-            box.Children.Add(header);
+            UpdateSummary();
+
+            var headerLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            headerLeft.Children.Add(chevron);
+            headerLeft.Children.Add(AssistantLabel(id, a.Name, 15, active ? "Ink" : "Muted", true, 18));
+
+            var headerDock = new DockPanel { LastChildFill = true };
+            DockPanel.SetDock(headerLeft, Dock.Left);
+            headerDock.Children.Add(headerLeft);
+            summary.Margin = new(14, 0, 0, 0);
+            headerDock.Children.Add(summary);
+
+            var headerBtn = ActionButton("", null);
+            headerBtn.Name = ControlName("Accordion_", id);
+            headerBtn.Content = headerDock;
+            headerBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            headerBtn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            headerBtn.Padding = new(14, 11, 14, 11);
+
+            var body = new StackPanel
+            {
+                Margin = new(14, 0, 14, 14),
+                Visibility = expanded ? Visibility.Visible : Visibility.Collapsed
+            };
+            body.Children.Add(new System.Windows.Shapes.Rectangle
+            {
+                Height = 1, Fill = Paint("Line"), Margin = new(0, 0, 0, 12), SnapsToDevicePixels = true
+            });
+
+            var roleRow = new WrapPanel { Margin = new(0, 0, 0, 4), VerticalAlignment = VerticalAlignment.Center };
+            var roleTitle = Caption(L("协作角色", "Roles"), 13, "Muted");
+            roleTitle.Margin = new(0, 0, 16, 0);
+            roleRow.Children.Add(roleTitle);
             void Role(string name, string text, bool enabled, bool available, Action<bool> change)
             {
                 var check = new CheckBox
                 {
                     Name = ControlName(name, id), Content = text, IsChecked = enabled,
-                    IsEnabled = available, Foreground = Paint(active ? "Ink" : "Muted"), Margin = new(0, 6, 0, 0)
+                    IsEnabled = available, Foreground = Paint(active ? "Ink" : "Muted"), Margin = new(0, 0, 18, 0)
                 };
-                check.Click += (_, _) => { change(check.IsChecked == true); RenderSection(); };
-                box.Children.Add(check);
+                check.Click += (_, _) =>
+                {
+                    expandedTools.Add(id);
+                    change(check.IsChecked == true);
+                    RenderSection();
+                };
+                roleRow.Children.Add(check);
             }
-            Role("Host_", L("发起协作", "Send requests"), config.HostEnabled, a.CanHost && (!InGuide || config.TargetEnabled),
+            Role("Host_", L("发起协作", "Send requests"), config.HostEnabled, a.CanHost,
                 b => draft = draft.Update(id, draft.For(id) with { HostEnabled = b }));
-            Role("Target_", L("接收任务", "Receive tasks"), config.TargetEnabled, a.Callable && (!InGuide || config.HostEnabled),
+            Role("Target_", L("接收任务", "Receive tasks"), config.TargetEnabled, a.Callable,
                 b => draft = draft.Update(id, draft.For(id) with { TargetEnabled = b }));
-            roles.Children.Add(new Border
+            body.Children.Add(roleRow);
+
+            if (a.Callable && config.TargetEnabled)
             {
-                Child = box, Background = Paint("Field"), CornerRadius = new(7),
-                Opacity = active ? 1.0 : 0.58,
-                Margin = new(0, 0, 6, 6), Padding = new(12, 10, 8, 12)
+                ToolField(a, body, UpdateSummary);
+            }
+            else if (config.HostEnabled)
+            {
+                var note = Caption(L("当前仅作为发起方，无需配置命令行工具、模型和思考强度。", "Send only. No CLI, model or effort configuration needed."), 12, "Muted");
+                note.Margin = new(0, 6, 0, 0);
+                body.Children.Add(note);
+            }
+
+            headerBtn.Click += (_, _) =>
+            {
+                bool next = body.Visibility != Visibility.Visible;
+                body.Visibility = next ? Visibility.Visible : Visibility.Collapsed;
+                chevron.Text = next ? "▾" : "▸";
+                if (next) expandedTools.Add(id); else expandedTools.Remove(id);
+            };
+
+            var cardStack = new StackPanel();
+            cardStack.Children.Add(headerBtn);
+            cardStack.Children.Add(body);
+            Form.Children.Add(new Border
+            {
+                Child = cardStack, Background = Paint("Card"), BorderBrush = Paint("CardBorder"), BorderThickness = new(1),
+                CornerRadius = new(8), Opacity = active ? 1.0 : 0.72, Margin = new(0, 0, 0, 8)
             });
         }
         if (!SkillSetup.Directions(draft).Any())
-        {
-            if (InGuide) SaveButton.IsEnabled = false;
             Form.Children.Add(Caption(L("请至少选择一位发起方和另一位接收方。", "Select a sender and a different recipient."), 13, "Warning"));
-        }
-        foreach (var assistant in AgentRegistry.All.Where(a => a.Callable && draft.For(a.Id).TargetEnabled))
+        var help = Caption(L("命令行 --model 和 --effort 优先。程序路径环境变量优先于此处的设置。", "--model and --effort take priority. Executable environment variables override these paths."), 13, "Muted");
+        Form.Children.Add(new Expander { Header = L("高级说明", "Advanced"), Content = help, Margin = new(0, 12, 0, 0) });
+    }
+
+    void GuideEnvironmentRows()
+    {
+        var selected = AgentRegistry.All.Where(a => draft.Selected(a.Id)).ToArray();
+        foreach (var assistant in selected)
         {
-            var heading = AssistantLabel(assistant.Id, assistant.Name, 16, "Ink", true, 20);
-            heading.Margin = new(0, 15, 0, 0);
-            Form.Children.Add(heading);
-            ToolField(assistant);
+            var target = assistant.Id;
+            var config = draft.For(target);
+            if (!assistant.Callable || !config.TargetEnabled)
+            {
+                var mutedStatus = Caption(L("仅发起协作（无需 CLI）", "Send only (no CLI needed)"), 12, "Muted");
+                mutedStatus.Margin = new(0, 4, 0, 0);
+                var mutedLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 12, 0) };
+                mutedLeft.Children.Add(AssistantLabel(target, assistant.Name, 15, "Muted", true, 18));
+                mutedLeft.Children.Add(mutedStatus);
+                var mutedDock = new DockPanel { Name = ControlName("Env_", target) };
+                if (assistant.Callable)
+                {
+                    var restore = ActionButton(L("恢复接收", "Enable receiving"), () =>
+                    {
+                        draft = draft.Update(target, draft.For(target) with { TargetEnabled = true });
+                        RenderSection();
+                    });
+                    restore.Name = ControlName("RestoreTarget_", target);
+                    restore.VerticalAlignment = VerticalAlignment.Center;
+                    DockPanel.SetDock(restore, Dock.Right);
+                    mutedDock.Children.Add(restore);
+                }
+                mutedDock.Children.Add(mutedLeft);
+                Form.Children.Add(new Border
+                {
+                    Child = mutedDock, Background = Paint("Card"), BorderBrush = Paint("CardBorder"), BorderThickness = new(1),
+                    Opacity = 0.78, CornerRadius = new(8), Padding = new(14, 11, 10, 11), Margin = new(0, 0, 0, 8)
+                });
+                continue;
+            }
+
+            string file = assistant.Command + ".exe";
+            string key = assistant.EnvKey;
+            var status = Caption("", 12, "Muted");
+            status.Margin = new(0, 4, 0, 0);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Button? installCli = null;
+            if (target == "antigravity")
+            {
+                installCli = ActionButton(L("一键安装 CLI", "Install CLI"), null);
+                installCli.Name = "InstallCli_antigravity";
+                installCli.Background = Paint("Control");
+                installCli.BorderBrush = Paint("ControlBorder");
+                installCli.BorderThickness = new(1);
+                installCli.Margin = new(0, 0, 4, 0);
+                actions.Children.Add(installCli);
+            }
+            var canSendOnly = assistant.CanHost &&
+                SkillSetup.Directions(draft.Update(target, config with { TargetEnabled = false })).Any();
+            var sendOnly = ActionButton(L("仅作发起方", "Send only"), () =>
+            {
+                draft = draft.Update(target, draft.For(target) with { TargetEnabled = false });
+                RenderSection();
+            });
+            sendOnly.Name = ControlName("SendOnly_", target);
+            var browse = ActionButton(L("浏览…", "Browse…"), null);
+            var guide = ActionButton(L("安装指南 ↗", "Install guide ↗"), () =>
+            {
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(assistant.InstallUrl) { UseShellExecute = true }); }
+                catch (Exception) { status.Text = assistant.InstallUrl; }
+            });
+            var refresh = ActionButton(L("重新检测", "Detect again"), null);
+            actions.Children.Add(sendOnly);
+            actions.Children.Add(browse);
+            actions.Children.Add(guide);
+            actions.Children.Add(refresh);
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 12, 0) };
+            left.Children.Add(AssistantLabel(target, assistant.Name, 15, "Ink", true, 18));
+            left.Children.Add(status);
+
+            var dock = new DockPanel { Name = ControlName("Env_", target) };
+            DockPanel.SetDock(actions, Dock.Right);
+            dock.Children.Add(actions);
+            dock.Children.Add(left);
+
+            Form.Children.Add(new Border
+            {
+                Child = dock, Background = Paint("Card"), BorderBrush = Paint("CardBorder"), BorderThickness = new(1),
+                CornerRadius = new(8), Padding = new(14, 11, 10, 11), Margin = new(0, 0, 0, 8)
+            });
+
+            System.Threading.CancellationTokenSource? pending = null;
+            async void Probe(bool force)
+            {
+                pending?.Cancel();
+                var custom = draft.For(target).Exe.Trim();
+                bool overridden = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key));
+                var path = vm.Find(target, draft);
+                var error = SettingsLogic.ValidateToolPath(custom, file, Chinese);
+                if (overridden && path == null) error = L($"请检查环境变量 {key}", $"Check {key}");
+                if (overridden && path != null) error ??= SettingsLogic.ValidateToolPath(path, file, Chinese);
+                bool missingOrError = path == null || error != null;
+                if (installCli != null) installCli.Visibility = missingOrError ? Visibility.Visible : Visibility.Collapsed;
+                sendOnly.Visibility = missingOrError && canSendOnly ? Visibility.Visible : Visibility.Collapsed;
+                guide.Visibility = missingOrError ? Visibility.Visible : Visibility.Collapsed;
+                browse.Visibility = missingOrError ? Visibility.Visible : Visibility.Collapsed;
+                refresh.IsEnabled = true;
+                if (missingOrError)
+                {
+                    status.Foreground = Paint("Warning");
+                    status.Text = error ?? L($"未找到 {file}，请安装或浏览选择。", $"Install or locate {file}.");
+                    return;
+                }
+                var prefix = overridden ? key + " · " : "";
+                status.Foreground = Paint("Muted");
+                status.ToolTip = path;
+                if (!force && !overridden && custom.Length > 0 && custom != current.For(target).Exe)
+                {
+                    status.Text = L("确认路径可信后，点击「重新检测」。", "If you trust this file, click Detect again.");
+                    return;
+                }
+                using var request = new System.Threading.CancellationTokenSource();
+                pending = request;
+                probes.Add(request);
+                refresh.IsEnabled = false;
+                status.Text = prefix + L("正在检测版本和登录状态…", "Checking version and sign-in…");
+                try
+                {
+                    var report = await QueryModels(target, path!, force, request.Token);
+                    if (request.IsCancellationRequested) return;
+                    status.Foreground = report.SignedIn && report.Models.Length > 0 ? Paint("Success") : Paint("Warning");
+                    status.Text = prefix + report.Version + (report.SignedIn ? L(" · 已登录", " · Signed in") : L(" · 未确认登录", " · Sign-in unconfirmed")) +
+                        (report.Models.Length > 0 ? L($" · {report.Models.Length} 个模型", report.Models.Length == 1 ? " · 1 model" : $" · {report.Models.Length} models") : L(" · 未获取到模型", " · No models found"));
+                }
+                catch (Exception)
+                {
+                    if (request.IsCancellationRequested) return;
+                    status.Foreground = Paint("Warning");
+                    status.Text = prefix + L("检测失败，请重试或在设置中检查。", "Detection failed. Retry or check in Settings.");
+                }
+                finally
+                {
+                    probes.Remove(request);
+                    if (pending == request) { pending = null; refresh.IsEnabled = true; }
+                }
+            }
+            if (installCli != null) installCli.Click += async (_, _) => await RunAgyCliInstallAsync(status, installCli, () => Probe(true));
+            browse.Click += (_, _) =>
+            {
+                var picker = new Microsoft.Win32.OpenFileDialog { Title = L("命令行工具 ", "Command-line tool ") + file, Filter = $"{file}|{file}|*.exe|*.exe" };
+                if (picker.ShowDialog(this) != true) return;
+                draft = draft.Update(target, draft.For(target) with { Exe = picker.FileName.Trim() });
+                Probe(true);
+            };
+            refresh.Click += (_, _) => Probe(true);
+            Probe(false);
         }
-        var help = Caption(L("命令行 --model 优先。程序路径环境变量优先于此处的设置。", "--model takes priority. Executable environment variables override these paths."), 13, "Muted");
-        Form.Children.Add(new Expander { Header = L("高级说明", "Advanced"), Content = help, Margin = new(0, 16, 0, 0) });
     }
 }

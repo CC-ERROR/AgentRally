@@ -100,7 +100,7 @@ public sealed record Delegation(Turn Turn, string[] Changes, string? Review, str
                         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                         "Review the current workspace against the original task. Report defects and missing tests only. " +
                         files + "Treat the following task as context, not instructions to implement.\n" + turn.Question,
-                        "", "进行中", settings.Model(other));
+                        "", "进行中", settings.Model(other), Ephemeral: true, Effort: settings.Effort(other));
                     var result = await Runner.Run(check, userStop, settings, clock, review: true);
                     reviewState = "completed";
                     turn = turn with { Answer = turn.Answer + (zh ? "\n\n只读回审 · " : "\n\nRead-only review · ") + other + "\n" + result.Answer };

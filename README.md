@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.8.6-2563eb" alt="Version 0.8.6" />
+  <img src="https://img.shields.io/badge/version-0.8.7-2563eb" alt="Version 0.8.7" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Cross--Platform%20CLI-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
 </p>
@@ -20,7 +20,7 @@
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="https://github.com/CC-ERROR/AgentRally/releases/latest"><strong>Download for Windows x64</strong></a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="docs/V0.8.6.md">v0.8.6 Notes</a> ·
+  <a href="docs/V0.8.7.md">v0.8.7 Notes</a> ·
   <a href="docs/V0.8.md">Conversation Management</a>
 </p>
 
@@ -162,12 +162,12 @@ Start a fresh session when switching access modes.
 
 - The CLI writes exchanges even when the desktop viewer is closed; opening the viewer reads existing history without creating a database.
 - Sessions are grouped by working directory and originating conversation (older sessions without a known origin appear directly under the project). Create folders, drag conversations or folders to organize, resize the sidebar, switch to list view, or combine search with caller/recipient/model/access filters.
-- Right-click any sidebar row or click **···** on hover to pin, move, copy link or ID, open the working directory, export Markdown, rename (`F2`), or delete (`Delete`). Removing a folder keeps its conversations; deleting a group removes all local sessions in that group (including filtered entries). Deleting a turn stuck in progress leaves running tasks active and prevents a late reply from restoring the record. Neither project files nor provider history are affected.
+- Right-click any sidebar row or click **···** on hover to pin, move, copy link or ID, open the working directory, export Markdown, rename (`F2`), or delete (`Delete`). Removing a folder keeps its conversations; deleting a conversation or group removes all local sessions in that scope (including filtered entries) and also cleans up the corresponding recipient AI native session data (`codex delete --force`, `agy conversations clean --yes` plus `~/.gemini/antigravity-cli/brain/<uuid>`, or exact-UUID files under `~/.claude` for Claude Code). Deleting a turn stuck in progress leaves running tasks active and prevents a late reply from restoring the record. Original host chats, project files, and exported Markdown files are unaffected.
 - Pass `--from` with optional `--source-session UUID` and `--source-title "original title"` for local grouping. AgentRally never scans provider chat databases.
 
 ### Clear history and uninstall
 
-In **Settings → Storage & privacy**, choose **Clear…** and confirm the database path. This clears all conversations, aliases, favorites and folders in that database, including filtered items. The empty database, other history locations, Markdown exports and native assistant conversations remain.
+In **Settings → Storage & privacy**, choose **Clear…** and confirm the database path. This clears all conversations, aliases, favorites and folders in that database (including filtered items) and cleans up their corresponding recipient native sessions. The empty database, other history locations, Markdown exports and original host chats remain.
 
 1. Wait for tasks to finish, exit other portable copies and export anything you need.
 2. Choose **Uninstall and clean up → Options**. Cleanup removes managed skills in configured folders (including disabled skills), the launcher and its registration. It skips edited files and conflicting paths.

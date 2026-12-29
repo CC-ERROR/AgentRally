@@ -57,11 +57,16 @@ public abstract class Assistant(string id, string name, string command, string s
     public string EditAccessLimit => FileEditsOnly ? "file-edit" : "inherit";
     public string EditMode => FileEditsOnly ? "file-edit" : "workspace-write";
     public virtual Task CheckWriteAsync(string exe, CancellationToken token) => Task.CompletedTask;
+    public virtual Task CleanupEphemeralSessionAsync(string exe, string sessionId, CancellationToken token) => Task.CompletedTask;
+    public virtual Task<string?> DeleteNativeSessionAsync(string? exe, string sessionId, CancellationToken token) => Task.FromResult<string?>(null);
+    protected static bool IsEphemeral(Turn t, Preferences settings, bool review) =>
+        t.Session.Length == 0 && (t.Ephemeral || review || !settings.AutoSave);
     public virtual string ReportedModel(string output) => "";
     public virtual bool SupportsStdin => true;
     public virtual bool CanHost => true;
     public virtual bool Callable => true;
     public virtual bool CanResume => true;
+    public virtual IReadOnlyList<string> EffortLevels => [];
     public virtual IEnumerable<string> ExtraFolders() => [];
     public virtual string SessionLink(string sessionId) =>
         sessionId.Length == 0 || DeepLinkTemplate.Length == 0 ? "" : DeepLinkTemplate.Replace("{id}", Uri.EscapeDataString(sessionId));
@@ -103,6 +108,88 @@ public abstract class Assistant(string id, string name, string command, string s
     {
         if (t.Model.Length > 0) Add(info, "--model", t.Model);
     }
+    protected static bool IsReparsePoint(string path) =>
+        File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
+
+    protected static void DeleteTreeSafely(string directory)
+    {
+        if (!Directory.Exists(directory)) return;
+        if (IsReparsePoint(directory))
+            throw new IOException("Refusing to traverse linked directory.");
+        foreach (var file in Directory.EnumerateFiles(directory))
+        {
+            if (IsReparsePoint(file))
+                throw new IOException("Refusing to delete linked file.");
+            File.Delete(file);
+        }
+        foreach (var sub in Directory.EnumerateDirectories(directory))
+            DeleteTreeSafely(sub);
+        Directory.Delete(directory, false);
+    }
+
+    protected static void Effort(ProcessStartInfo info, Turn t)
+    {
+        if (t.Effort.Length > 0) Add(info, "--effort", t.Effort);
+    }
+    protected async Task<string?> RunCleanupCommandAsync(string? exe, string[] args, CancellationToken token, bool ignoreNotFound = false)
+    {
+        if (string.IsNullOrWhiteSpace(exe)) return "CLI not found";
+        var info = Runner.CliStartInfo(exe, Id);
+        info.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Add(info, args);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        Process? p = null;
+        Task<string>? stdoutTask = null;
+        Task<string>? stderrTask = null;
+        try
+        {
+            p = Process.Start(info);
+            if (p == null) return "Could not start CLI";
+            p.StandardInput.Close();
+            stdoutTask = Runner.ReadBoundedAsync(p.StandardOutput, 16 * 1024, timeout.Token);
+            stderrTask = Runner.ReadBoundedAsync(p.StandardError, 16 * 1024, timeout.Token);
+            await p.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            var stdout = await stdoutTask.ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+            if (p.ExitCode == 0) return null;
+            var combined = (stderr + "\n" + stdout).Trim();
+            if (ignoreNotFound && combined.Contains("not found", StringComparison.OrdinalIgnoreCase)) return null;
+            var detail = Replies.ExtractStderrError(stderr);
+            if (string.IsNullOrWhiteSpace(detail)) detail = Replies.ExtractStderrError(stdout);
+            return string.IsNullOrWhiteSpace(detail) ? $"Exit {p.ExitCode}" : detail;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return "Timed out";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return Replies.SanitizeError(ex.Message);
+        }
+        finally
+        {
+            if (p != null)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        p.Kill(entireProcessTree: true);
+                        p.WaitForExit(2000);
+                    }
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                foreach (var streamTask in new[] { stdoutTask, stderrTask })
+                {
+                    if (streamTask == null) continue;
+                    try { await streamTask.ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
+                }
+                p.Dispose();
+            }
+        }
+    }
 }
 
 sealed class Codex() : Assistant("codex", "Codex", "codex", ".codex/skills", "https://developers.openai.com/codex/cli/")
@@ -113,26 +200,32 @@ sealed class Codex() : Assistant("codex", "Codex", "codex", ".codex/skills", "ht
     public override string VersionMarker => "codex-cli";
     public override string[] LoginArguments => ["login", "status"];
     public override DiscoveryProtocol Discovery => DiscoveryProtocol.CodexAppServer;
+    public override IReadOnlyList<string> EffortLevels => ["low", "medium", "high", "xhigh"];
     public override IAgentStreamParser CreateStreamParser() => new CodexStreamParser();
     public override IEnumerable<string> ExtraFolders() => OperatingSystem.IsWindows() ? Runner.StoreCodexFolders() : [];
     public override (string Id, string Answer) Parse(string output) => Replies.Codex(output);
     public override string? ExtractError(string stdout, string stderr) => Replies.ExtractCodexError(stdout, stderr);
+    public override Task<string?> DeleteNativeSessionAsync(string? exe, string sessionId, CancellationToken token) =>
+        ValidSession(sessionId) ? RunCleanupCommandAsync(exe, ["delete", "--force", sessionId], token, ignoreNotFound: true) : Task.FromResult<string?>(null);
     public override void Configure(ProcessStartInfo info, Turn t, string prompt, Preferences settings, bool review)
     {
         Add(info, "exec", "--json", "--skip-git-repo-check", "-s", t.FullAccess ? "danger-full-access" : t.Write ? "workspace-write" : "read-only", "-C", t.Folder);
+        if (IsEphemeral(t, settings, review)) Add(info, "--ephemeral");
         Model(info, t);
+        Effort(info, t);
         if (t.Session.Length > 0) Add(info, "resume", t.Session);
         Add(info, "-");
     }
 }
 
-sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy", ".gemini/config/skills", "https://antigravity.google/docs/getting-started/?tab=cli")
+public sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy", ".gemini/config/skills", "https://antigravity.google/docs/getting-started/?tab=cli")
 {
     public override string DeepLinkTemplate => "antigravity://conversations/{id}";
     public override string SourceSessionEnvVar => "ANTIGRAVITY_CONVERSATION_ID";
     public override IReadOnlyList<string> KeptEnvironmentPrefixes => ["GEMINI_"];
     public override IReadOnlyList<string> KeptEnvironmentVariables => ["GOOGLE_API_KEY"];
     public override DiscoveryProtocol Discovery => DiscoveryProtocol.AgyModels;
+    public override IReadOnlyList<string> EffortLevels => ["none", "low", "medium", "high", "xhigh", "max"];
     public override string[] LoginArguments => ["login", "--status"];
     public override IAgentStreamParser CreateStreamParser() => new AntigravityStreamParser();
     public override bool CanEdit => Runner.AgyPlatformAllowsEdits();
@@ -140,6 +233,42 @@ sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy", ".ge
     public override IEnumerable<string> ExtraFolders() => [Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin")];
     public override (string Id, string Answer) Parse(string output) => Replies.Antigravity(output);
     public override string? ExtractError(string stdout, string stderr) => Replies.ExtractAntigravityError(stdout, stderr);
+    public override async Task CleanupEphemeralSessionAsync(string exe, string sessionId, CancellationToken token)
+    {
+        try { await DeleteNativeSessionAsync(exe, sessionId, token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+    }
+    public static string? CleanBrainDirectory(string dataDirectory, string sessionId)
+    {
+        if (!Guid.TryParseExact(sessionId, "D", out _) || sessionId.Length != 36) return null;
+        if (string.IsNullOrWhiteSpace(dataDirectory) || !Directory.Exists(dataDirectory)) return null;
+        try
+        {
+            if (IsReparsePoint(dataDirectory)) return "Linked Antigravity directory skipped";
+            var brainRoot = Path.Combine(dataDirectory, "brain");
+            if (!Directory.Exists(brainRoot)) return null;
+            if (IsReparsePoint(brainRoot)) return "Linked Antigravity brain directory skipped";
+            var sessionDir = Path.Combine(brainRoot, sessionId);
+            if (!Directory.Exists(sessionDir)) return null;
+            if (IsReparsePoint(sessionDir)) return "Linked directory skipped";
+            DeleteTreeSafely(sessionDir);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Replies.SanitizeError(ex.Message);
+        }
+    }
+    public override async Task<string?> DeleteNativeSessionAsync(string? exe, string sessionId, CancellationToken token)
+    {
+        if (!ValidSession(sessionId)) return null;
+        var error = await RunCleanupCommandAsync(exe, ["conversations", "clean", "--yes", sessionId], token, ignoreNotFound: true).ConfigureAwait(false);
+        if (error != null) return error;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(home)) return null;
+        var dataDir = Path.Combine(home, ".gemini", "antigravity-cli");
+        return await Task.Run(() => CleanBrainDirectory(dataDir, sessionId), token).ConfigureAwait(false);
+    }
     public override void Configure(ProcessStartInfo info, Turn t, string prompt, Preferences settings, bool review)
     {
         if (t.Write && !t.FullAccess && !CanEdit) throw new InvalidOperationException("Windows sandbox support unavailable. Use --read-only for Antigravity.");
@@ -157,6 +286,7 @@ sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy", ".ge
                 "Do not run shell commands (including Bash and PowerShell) or request approval. " +
                 "If access is unavailable, report the limitation and answer from available evidence.\n" + prompt;
         Model(info, t);
+        Effort(info, t);
         if (t.Session.Length > 0) Add(info, "--conversation", t.Session);
         Add(info, "-p", prompt);
     }
@@ -168,6 +298,7 @@ public sealed class ClaudeCode() : Assistant("claude", "Claude Code", "claude", 
     public override string SourceSessionEnvVar => "CLAUDE_CODE_SESSION_ID";
     public override IReadOnlyList<string> KeptEnvironmentPrefixes => ["ANTHROPIC_", "CLAUDE_"];
     public override DiscoveryProtocol Discovery => DiscoveryProtocol.ClaudeControl;
+    public override IReadOnlyList<string> EffortLevels => ["low", "medium", "high", "max"];
     public override bool ExplicitInvocationOnly => true;
     public override string VersionMarker => "Claude Code";
     public override string[] LoginArguments => ["auth", "status"];
@@ -213,6 +344,93 @@ public sealed class ClaudeCode() : Assistant("claude", "Claude Code", "claude", 
     public override IEnumerable<string> ExtraFolders() => [Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin")];
     public override (string Id, string Answer) Parse(string output) => Replies.Claude(output);
     public override string? ExtractError(string stdout, string stderr) => Replies.ExtractClaudeError(stdout, stderr);
+
+    static string? ResolveConfigDirectory(out string? error)
+    {
+        error = null;
+        var custom = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        if (!string.IsNullOrWhiteSpace(custom))
+        {
+            if (!Path.IsPathFullyQualified(custom))
+            {
+                error = "Invalid CLAUDE_CONFIG_DIR";
+                return null;
+            }
+            return custom;
+        }
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return string.IsNullOrWhiteSpace(home) ? null : Path.Combine(home, ".claude");
+    }
+
+    public override Task<string?> DeleteNativeSessionAsync(string? exe, string sessionId, CancellationToken token)
+    {
+        if (!ValidSession(sessionId)) return Task.FromResult<string?>(null);
+        return Task.Run<string?>(() =>
+        {
+            var dir = ResolveConfigDirectory(out var configError);
+            if (configError != null) return configError;
+            if (dir == null || !Directory.Exists(dir)) return null;
+            if (IsReparsePoint(dir)) return "Linked Claude directory skipped";
+
+            string? firstError = null;
+            void RecordError(string message) { firstError ??= Replies.SanitizeError(message); }
+            void TryDeleteFile(string path)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!File.Exists(path)) return;
+                try
+                {
+                    if (IsReparsePoint(path)) { RecordError("Linked file skipped"); return; }
+                    File.Delete(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { RecordError(ex.Message); }
+            }
+            void TryDeleteDirectory(string path)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!Directory.Exists(path)) return;
+                try
+                {
+                    if (IsReparsePoint(path)) { RecordError("Linked directory skipped"); return; }
+                    DeleteTreeSafely(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { RecordError(ex.Message); }
+            }
+
+            var projectsDir = Path.Combine(dir, "projects");
+            if (Directory.Exists(projectsDir) && !IsReparsePoint(projectsDir))
+            {
+                try
+                {
+                    foreach (var project in Directory.EnumerateDirectories(projectsDir))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (IsReparsePoint(project)) continue;
+                        TryDeleteFile(Path.Combine(project, sessionId + ".jsonl"));
+                        TryDeleteDirectory(Path.Combine(project, sessionId));
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { RecordError(ex.Message); }
+            }
+
+            TryDeleteDirectory(Path.Combine(dir, "session-env", sessionId));
+            TryDeleteDirectory(Path.Combine(dir, "file-history", sessionId));
+            TryDeleteDirectory(Path.Combine(dir, "tasks", sessionId));
+            TryDeleteFile(Path.Combine(dir, "debug", sessionId + ".txt"));
+
+            var todosDir = Path.Combine(dir, "todos");
+            if (Directory.Exists(todosDir) && !IsReparsePoint(todosDir))
+            {
+                try
+                {
+                    foreach (var todo in Directory.EnumerateFiles(todosDir, sessionId + "-*.json"))
+                        TryDeleteFile(todo);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { RecordError(ex.Message); }
+            }
+            return firstError;
+        }, token);
+    }
     // Restricted mode ignores settings.json. Keep native login and explicit process credentials
     // untouched. Never combine a gateway URL from one source with a token from another.
     static void ApplyUserGateway(ProcessStartInfo info)
@@ -291,7 +509,8 @@ public sealed class ClaudeCode() : Assistant("claude", "Claude Code", "claude", 
         }
         else Restrict(info);
         Model(info, t);
+        Effort(info, t);
         if (t.Session.Length > 0) Add(info, "--resume", t.Session);
-        if (!settings.AutoSave) Add(info, "--no-session-persistence");
+        if (IsEphemeral(t, settings, review)) Add(info, "--no-session-persistence");
     }
 }

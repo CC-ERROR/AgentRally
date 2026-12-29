@@ -43,21 +43,20 @@ static class LibraryChecks
         var layout = new LibraryLayout();
         var tree = new ConversationTree(db.Read(), layout, true);
         var rows = tree.Rows(tree.All, false);
-        var group = rows.Single(r => r.Kind == RowType.Origin);
-        Check(group.Title == "Release" && group.Count == 2 && tree.All.Length == 3 && tree.Members(group).Length == 2 &&
-            rows.Single(r => r.Item?.Group == old.Group).Depth == 1, "project, source and session hierarchy preserves ungrouped sessions and follow-ups");
+        Check(rows.All(r => r.Kind != RowType.Origin) && tree.All.Length == 3 &&
+            rows.Where(r => r.Item != null).All(r => r.Depth == 1) &&
+            rows.Single(r => r.Item?.Group == a.Group).Meta.Contains("2 轮") &&
+            !rows.Single(r => r.Item?.Group == b.Group).Meta.Contains("轮"),
+            "two-level folder-session tree hides origin layer and shows multi-turn count");
         var project = tree.Location(a);
         var split = new ConversationTree(db.Read(), new LibraryLayout(), true);
         split.PutFolder("split", new("Separate"));
-        split.Layout.Collapsed.Add(split.Branch(a));
         split.Move(rows.Single(r => r.Item?.Group == b.Group), "split");
         split = new ConversationTree(db.Read(), split.Layout, true);
         var splitRows = split.Rows(split.All, false);
-        Check(splitRows.Any(r => r.Item?.Group == b.Group) && !splitRows.Any(r => r.Item?.Group == a.Group) &&
-            splitRows.Where(r => r.Kind == RowType.Origin).All(r => split.Members(r).Length == 1),
-            "same source in different folders has independent collapse and deletion scope");
-        split.Forget([a]);
-        Check(!split.Layout.Collapsed.Contains(split.Branch(a)), "deleting a branch clears its local expansion state");
+        Check(splitRows.Single(r => r.Item?.Group == b.Group).Folder == "split" &&
+            splitRows.Single(r => r.Item?.Group == a.Group).Folder == project,
+            "moving a session updates only that session's folder");
         layout.Collapsed.Add(project);
         Check(tree.Rows(tree.All, false).All(r => r.Item == null) && tree.Rows(tree.All, true).Count(r => r.Item != null) == 3,
             "search expands collapsed parents without changing saved state");
@@ -67,8 +66,8 @@ static class LibraryChecks
         try { tree.PutFolder("one", new("My folder", "two")); }
         catch (InvalidOperationException) { cycleBlocked = true; }
         Check(cycleBlocked, "folders cannot move into descendants");
-        tree.Move(group, "two");
-        layout.Titles[group.Key] = "Final checks";
+        tree.Move(rows.Single(r => r.Item?.Group == a.Group), "two");
+        tree.Move(rows.Single(r => r.Item?.Group == b.Group), "two");
         layout.Selected = a.Group;
         layout.Width = 336;
         db.SaveLayout("", JsonSerializer.Serialize(layout));
@@ -76,13 +75,12 @@ static class LibraryChecks
         layout = JsonSerializer.Deserialize<LibraryLayout>(json)!;
         tree = new ConversationTree(data, layout, true);
         Check(tree.Location(a) == "two" && tree.Location(b) == "two" && tree.Location(old) == project &&
-            tree.OriginTitle(a) == "Final checks" && tree.Matches(b, "My folder") && layout.Width == 336 && layout.Selected == a.Group,
-            "move group, rename, search ancestors and restore sidebar");
+            tree.Matches(b, "My folder") && tree.Matches(b, "Release") && layout.Width == 336 && layout.Selected == a.Group,
+            "move sessions, search ancestors/origin and restore sidebar");
         tree.RemoveFolder("two");
         tree = new ConversationTree(data, layout, true);
         Check(tree.Location(a) == ConversationTree.Inbox && db.Read().Count == 4, "deleting a folder keeps every conversation");
-        group = tree.Rows(tree.All, false).Single(r => r.Kind == RowType.Origin);
-        var members = tree.Members(group);
+        var members = new[] { a, b };
         tree.Forget(members);
         var next = JsonSerializer.Serialize(layout);
         bool aborted = false;

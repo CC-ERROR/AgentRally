@@ -5,7 +5,7 @@ namespace AgentRally.Core;
 public record Turn(string Key, string Target, string Session, string Folder, long Started,
                    string Question, string Answer, string State, string Model = "", string Alias = "", bool Favorite = false, bool Write = false,
     string Source = "", string Reviewer = "", string ReviewState = "", string ActualModel = "",
-                   string SourceSessionId = "", string SourceSessionTitle = "", bool SandboxShell = false, bool FullAccess = false)
+                   string SourceSessionId = "", string SourceSessionTitle = "", bool SandboxShell = false, bool FullAccess = false, bool Ephemeral = false, string Effort = "")
 {
     public string SessionLink => Link(Target, Session);
     public string SourceLink => Link(Source, SourceSessionId);
@@ -24,6 +24,8 @@ public record SessionSummary(Turn Latest, int TurnCount, bool HasRunning);
 public record FilterFacets(string[] Senders, string[] Recipients, string[] Models);
 public record TurnPage(List<Turn> Turns, bool HasMore, int TotalCount, long? CursorStarted, string? CursorKey);
 public record RecentSession(string SessionId, string Target, string Source, string SourceSessionId, string Folder, string Access, long Started, string Title, int Turns, string State);
+public record NativeSessionRef(string Target, string Session);
+public record NativeSessionDeleteFailure(string Target, string Session, string Reason);
 
 public sealed class History : IDisposable
 {
@@ -201,16 +203,25 @@ public sealed class History : IDisposable
         cmd.ExecuteNonQuery();
     }
 
-    public static void Clear(string directory)
+    public static List<NativeSessionRef> Clear(string directory)
     {
         var path = Path.Combine(directory, "AgentRally.db");
-        if (!File.Exists(path)) return;
+        if (!File.Exists(path)) return [];
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
             throw new IOException($"Cannot clear a linked database: {path}");
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
             { DataSource = path, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString());
         connection.Open();
         using var transaction = connection.BeginTransaction();
+        var removed = new List<NativeSessionRef>();
+        using (var read = connection.CreateCommand())
+        {
+            read.Transaction = transaction;
+            read.CommandText = "SELECT DISTINCT target, session FROM turns WHERE target<>'' AND session<>''";
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+                removed.Add(new(reader.GetString(0), reader.GetString(1)));
+        }
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -228,24 +239,41 @@ public sealed class History : IDisposable
             """;
         command.ExecuteNonQuery();
         transaction.Commit();
+        return removed;
     }
 
-    public void DeleteSession(Turn item) => DeleteSessions([item]);
+    public List<NativeSessionRef> DeleteSession(Turn item) => DeleteSessions([item]);
 
-    public void DeleteSessions(IEnumerable<Turn> items, string? previous = null, string? layout = null, int? expectedTurns = null)
+    public List<NativeSessionRef> DeleteSessions(IEnumerable<Turn> items, string? previous = null, string? layout = null, int? expectedTurns = null)
     {
         using var transaction = db.BeginTransaction();
         if (layout != null) SaveLayout(previous!, layout, transaction);
         int deleted = 0;
+        var removed = new HashSet<NativeSessionRef>();
         foreach (var item in items.DistinctBy(t => t.Group))
-            deleted += DeleteGroup(item, transaction);
+            deleted += DeleteGroup(item, transaction, removed);
         if (expectedTurns.HasValue && expectedTurns != deleted)
             throw new IOException("Conversation changed. Refresh and confirm again.");
         transaction.Commit();
+        return removed.ToList();
     }
 
-    int DeleteGroup(Turn item, SqliteTransaction transaction)
+    int DeleteGroup(Turn item, SqliteTransaction transaction, HashSet<NativeSessionRef> removed)
     {
+        using (var read = db.CreateCommand())
+        {
+            read.Transaction = transaction;
+            read.CommandText = """
+                SELECT DISTINCT target, session FROM turns WHERE target=$target AND
+                  (id=$id OR (session<>'' AND session=$session)) AND target<>'' AND session<>''
+                """;
+            read.Parameters.AddWithValue("$target", item.Target);
+            read.Parameters.AddWithValue("$id", item.Key);
+            read.Parameters.AddWithValue("$session", item.Session);
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+                removed.Add(new(reader.GetString(0), reader.GetString(1)));
+        }
         using var cmd = db.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = """
