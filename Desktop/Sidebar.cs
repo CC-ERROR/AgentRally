@@ -1,9 +1,8 @@
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Input;
-using System.Windows.Media;
-using ListBoxItem = System.Windows.Controls.ListBoxItem;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 
 namespace Desktop;
 
@@ -12,11 +11,26 @@ public partial class MainWindow
     LibraryLayout Layout => vm.Tree.Layout;
     bool Filtering => vm.FilterCount != 0 || !string.IsNullOrWhiteSpace(vm.Query);
 
+    Point dragStart;
+    LibraryRow? pressed;
+    LibraryRow? dragging;
+    ListBoxItem? dropTarget;
+
+    void AttachSidebarHandlers()
+    {
+        Threads.AddHandler(InputElement.PointerPressedEvent, OnThreadsPointerPressed, RoutingStrategies.Tunnel);
+        Threads.AddHandler(InputElement.PointerMovedEvent, OnThreadsPointerMoved, RoutingStrategies.Tunnel);
+        Threads.AddHandler(InputElement.PointerReleasedEvent, OnThreadsPointerReleased, RoutingStrategies.Tunnel);
+        Threads.AddHandler(InputElement.KeyDownEvent, OnTreeKeyDown, RoutingStrategies.Tunnel);
+        Threads.AddHandler(DragDrop.DragOverEvent, OnDragOverRow);
+        Threads.AddHandler(DragDrop.DropEvent, OnDropRow);
+    }
+
     void RebuildRows()
     {
-        ListGlyph.Visibility = Layout.Flat ? Visibility.Collapsed : Visibility.Visible;
-        FolderGlyph.Visibility = Layout.Flat ? Visibility.Visible : Visibility.Collapsed;
-        SwitchView.ToolTip = Layout.Flat ? L("分组视图", "Grouped view") : L("列表视图", "List view");
+        ListGlyph.IsVisible = !Layout.Flat;
+        FolderGlyph.IsVisible = Layout.Flat;
+        ToolTip.SetTip(SwitchView, Layout.Flat ? L("分组视图", "Grouped view") : L("列表视图", "List view"));
         var rows = vm.Tree.Rows(vm.Sessions, Filtering);
         buildingTree = true;
         try
@@ -39,18 +53,19 @@ public partial class MainWindow
         {
             edit(vm.Tree);
             vm.StoreLayout();
+            renderedSession = null;
             Reload(true);
         }
         catch (Exception ex) { Reload(true); Status.Text = ex.Message; }
     }
 
-    void ResizeSidebar(object sender, DragCompletedEventArgs e)
+    void ResizeSidebar(object? sender, VectorEventArgs e)
     {
-        Layout.Width = Sidebar.ActualWidth;
+        Layout.Width = RootGrid.ColumnDefinitions[0].ActualWidth;
         PersistLayout();
     }
 
-    void ToggleView(object sender, RoutedEventArgs e)
+    void ToggleView(object? sender, RoutedEventArgs e)
     {
         Layout.Flat = !Layout.Flat;
         PersistLayout();
@@ -64,11 +79,11 @@ public partial class MainWindow
         if (!Layout.Collapsed.Remove(key)) Layout.Collapsed.Add(key);
         PersistLayout();
         RebuildRows();
-        var replacement = Threads.Items.OfType<LibraryRow>().FirstOrDefault(x => x.Key == row.Key && x.Folder == row.Folder);
+        var replacement = Threads.ItemsSource?.OfType<LibraryRow>().FirstOrDefault(x => x.Key == row.Key && x.Folder == row.Folder);
         if (replacement != null)
         {
             Threads.SelectedItem = replacement;
-            (Threads.ItemContainerGenerator.ContainerFromItem(replacement) as ListBoxItem)?.Focus();
+            if (Threads.ContainerFromItem(replacement) is Control container) container.Focus();
         }
     }
 
@@ -83,16 +98,16 @@ public partial class MainWindow
         RebuildRows();
     }
 
-    void TreeKeys(object sender, KeyEventArgs e)
+    void OnTreeKeyDown(object? sender, KeyEventArgs e)
     {
         if (Threads.SelectedItem is not LibraryRow row) return;
         switch (e.Key)
         {
-            case Key.F2: Rename(row); break;
-            case Key.Delete: Delete(row); break;
+            case Key.F2: _ = RenameAsync(row); break;
+            case Key.Delete: _ = DeleteAsync(row); break;
             case Key.Apps:
-            case Key.F10 when Keyboard.Modifiers == ModifierKeys.Shift:
-                ShowActions(row, Threads.ItemContainerGenerator.ContainerFromItem(row) as FrameworkElement ?? Threads); break;
+            case Key.F10 when e.KeyModifiers == KeyModifiers.Shift:
+                ShowActions(row, Threads.ContainerFromItem(row) as Control ?? Threads); break;
             case Key.Space or Key.Enter when row.Item == null: ToggleBranch(row); break;
             case Key.Left when row.Item == null && row.Expanded: ToggleBranch(row); break;
             case Key.Right when row.Item == null && !row.Expanded: ToggleBranch(row); break;
@@ -101,67 +116,73 @@ public partial class MainWindow
         e.Handled = true;
     }
 
-    ListBoxItem? Container(RoutedEventArgs e) =>
-        ItemsControl.ContainerFromElement(Threads, e.OriginalSource as DependencyObject) as ListBoxItem;
+    static ListBoxItem? FindRowContainer(object? source) =>
+        (source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true);
 
-    void SuppressRightSelection(object sender, MouseButtonEventArgs e)
+    static bool IsInsideButton(object? source, Visual stop)
     {
-        if (Container(e)?.DataContext is LibraryRow) e.Handled = true;
+        for (var v = source as Visual; v != null && v != stop; v = v.GetVisualParent())
+            if (v is Button) return true;
+        return false;
     }
 
-    void RightClickRow(object sender, MouseButtonEventArgs e)
-    {
-        if (Container(e)?.DataContext is not LibraryRow row) return;
-        ShowActions(row, Threads, true);
-        e.Handled = true;
-    }
-
-    void RowActions(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { DataContext: LibraryRow row } button) ShowActions(row, button);
-        e.Handled = true;
-    }
-
-    Point dragStart;
-    LibraryRow? pressed;
-    LibraryRow? dragging;
-    ListBoxItem? dropTarget;
-
-    void BeginMove(object sender, MouseButtonEventArgs e)
+    void OnThreadsPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         pressed = null;
-        var container = Container(e);
+        var container = FindRowContainer(e.Source);
         if (container?.DataContext is not LibraryRow row) return;
-        for (var child = e.OriginalSource as Visual; child != null && child != container; child = VisualTreeHelper.GetParent(child) as Visual)
-            if (child is ButtonBase) return;
+        var props = e.GetCurrentPoint(Threads).Properties;
+        if (props.IsRightButtonPressed)
+        {
+            e.Handled = true;
+            ShowActions(row, container);
+            return;
+        }
+        if (!props.IsLeftButtonPressed || IsInsideButton(e.Source, container)) return;
         dragStart = e.GetPosition(Threads);
         pressed = row;
     }
 
-    void EndMove(object sender, MouseButtonEventArgs e)
+    void OnThreadsPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (pressed is { Item: null } row && ReferenceEquals(Container(e)?.DataContext, row)) ToggleBranch(row);
+        if (pressed is { Item: null } row && ReferenceEquals(FindRowContainer(e.Source)?.DataContext, row))
+            ToggleBranch(row);
         pressed = null;
     }
 
-    void DragRow(object sender, MouseEventArgs e)
+    async void OnThreadsPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (pressed == null || e.LeftButton != MouseButtonState.Pressed || Layout.Flat) return;
+        if (pressed == null || Layout.Flat || !e.GetCurrentPoint(Threads).Properties.IsLeftButtonPressed) return;
         var delta = e.GetPosition(Threads) - dragStart;
-        if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
-            Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        if (Math.Abs(delta.X) < 6 && Math.Abs(delta.Y) < 6) return;
         var row = pressed;
         pressed = null;
-        if (row.Kind == RowType.Pinned || row.Key == ConversationTree.Inbox || vm.Tree.Members(row).Any(t => vm.SessionHasRunning(t.Group))) return;
+        if (row.Kind == RowType.Pinned || row.Key == ConversationTree.Inbox ||
+            vm.Tree.Members(row).Any(t => vm.SessionHasRunning(t.Group))) return;
         dragging = row;
-        try { DragDrop.DoDragDrop(Threads, new DataObject("AgentRally.LibraryRow", row.Key), DragDropEffects.Move); }
-        finally { dragging = null; Highlight(null); }
+        try
+        {
+            var data = new DataTransfer();
+            data.Add(DataTransferItem.CreateText(row.Key));
+            await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Move);
+        }
+        finally
+        {
+            dragging = null;
+            HighlightDrop(null);
+        }
     }
 
-    void Highlight(ListBoxItem? item)
+    void RowActions(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: LibraryRow row } button) ShowActions(row, button);
+        e.Handled = true;
+    }
+
+    void HighlightDrop(ListBoxItem? item)
     {
         if (dropTarget == item) return;
-        dropTarget?.ClearValue(OpacityProperty);
+        if (dropTarget != null) dropTarget.Opacity = 1.0;
         dropTarget = item;
         if (item != null) item.Opacity = 0.55;
     }
@@ -170,19 +191,20 @@ public partial class MainWindow
         ? id != ConversationTree.Inbox && !vm.Tree.Ancestors(id).Contains(row.Key) && vm.Tree.Folders[row.Key].Parent != id
         : row.Folder != id;
 
-    void DragOverRow(object sender, DragEventArgs e)
+    void OnDragOverRow(object? sender, DragEventArgs e)
     {
-        var item = Container(e);
+        var item = FindRowContainer(e.Source);
         bool valid = dragging != null && item?.DataContext is LibraryRow { Kind: RowType.Folder } dest && CanMove(dragging, dest.Key);
-        Highlight(valid ? item : null);
-        e.Effects = valid ? DragDropEffects.Move : DragDropEffects.None;
+        HighlightDrop(valid ? item : null);
+        e.DragEffects = valid ? DragDropEffects.Move : DragDropEffects.None;
         e.Handled = true;
     }
 
-    void DropRow(object sender, DragEventArgs e)
+    void OnDropRow(object? sender, DragEventArgs e)
     {
-        if (dragging is { } row && Container(e)?.DataContext is LibraryRow { Kind: RowType.Folder } dest && CanMove(row, dest.Key))
+        if (dragging is { } row && FindRowContainer(e.Source)?.DataContext is LibraryRow { Kind: RowType.Folder } dest && CanMove(row, dest.Key))
             EditLayout(tree => tree.Move(row, dest.Key));
+        HighlightDrop(null);
         e.Handled = true;
     }
 }

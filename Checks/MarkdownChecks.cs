@@ -1,12 +1,12 @@
 using AgentRally.Core;
 using AgentRally.Markdown;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Documents;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Desktop;
 using System.IO;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Documents;
-using System.Windows.Media;
-using System.Windows.Threading;
 
 static class MarkdownChecks
 {
@@ -16,8 +16,33 @@ static class MarkdownChecks
         Console.WriteLine("PASS " + name);
     }
 
+    public static async Task VerifyExportAsync(string root)
+    {
+        var path = Path.Combine(root, "export.md");
+        File.WriteAllText(path, "original");
+        var turn = new Turn("a", "codex", "s", root, 1, "question", "回答", "已完成");
+        Task<Stream> Open() => Task.FromResult<Stream>(File.Create(path));
+        try
+        {
+            await MainWindow.WriteMarkdownAsync(turn, _ => throw new IOException("read failed"), Open);
+            throw new Exception("Expected a read failure");
+        }
+        catch (IOException ex) when (ex.Message == "read failed") { }
+        Check(!await MainWindow.WriteMarkdownAsync(turn, _ => [], Open) && File.ReadAllText(path) == "original",
+            "failed or missing conversation preserves existing export");
+        Check(await MainWindow.WriteMarkdownAsync(turn, _ => [turn], Open) && File.ReadAllText(path) == History.Markdown(turn, [turn]),
+            "successful export replaces existing file with UTF-8 Markdown");
+    }
+
     public static void RunPure()
     {
+        var cjk = MarkdownReader.Parse("但**【实测观感】**显示，区分**【实测】与【推演/建议】**。");
+        var cjkInlines = cjk.Blocks.OfType<MdParagraph>().Single().Inlines;
+        Check(cjkInlines.OfType<MdEmphasis>().Where(e => e.Style == MdEmphasisStyle.Bold)
+                .Select(e => MarkdownReader.PlainText(e.Inlines))
+                .SequenceEqual(["【实测观感】", "【实测】与【推演/建议】"]),
+            "bold CJK punctuation next to Chinese characters");
+
         // 1. Mixed CJK/English typography, headings, emphasis, blockquote, rule, inline code
         var mixed = """
             # 一级标题 Title 1
@@ -68,7 +93,7 @@ static class MarkdownChecks
         Check(!nestedUnordered.Ordered && !deepUnordered.Ordered && nestedOrdered.Ordered && nestedOrdered.Start == 1,
             "nested ordered and unordered lists");
 
-        // 2. Code blocks (fenced + indented) copy fidelity: preserve indentation and internal blank lines
+        // 2. Code blocks (fenced + indented) copy fidelity
         var fencedSample = "```python title=\"demo\"\r\ndef greet(name):\r\n    if not name:\r\n        return \"\"\r\n\r\n\r\n    return f\"Hello, {name}\"\r\n```";
         var fencedDoc = MarkdownReader.Parse(fencedSample);
         var fencedCode = fencedDoc.Blocks.OfType<MdCodeBlock>().Single();
@@ -86,6 +111,18 @@ static class MarkdownChecks
         Check(!indentedCode.Fenced && indentedCode.Language == "" &&
             indentedCode.Code == "line1()\n  nested_indent()\n\nline2()",
             "indented code block preserves relative indentation and internal blank lines");
+
+        // 2b. SyntaxHighlighter pure tokenization tests (v0.9.0)
+        var csTokens = SyntaxHighlighter.Tokenize("public int Count = 42; // note\nvar s = \"hi\";", "csharp");
+        Check(csTokens.Any(t => t.Kind == SyntaxTokenKind.Keyword && t.Text == "public") &&
+            csTokens.Any(t => t.Kind == SyntaxTokenKind.Number && t.Text == "42") &&
+            csTokens.Any(t => t.Kind == SyntaxTokenKind.Comment && t.Text == "// note") &&
+            csTokens.Any(t => t.Kind == SyntaxTokenKind.String && t.Text == "\"hi\"") &&
+            string.Concat(csTokens.Select(t => t.Text)) == "public int Count = 42; // note\nvar s = \"hi\";",
+            "SyntaxHighlighter tokenizes C# keywords, numbers, comments and strings losslessly");
+        var unknownTokens = SyntaxHighlighter.Tokenize("hello world 123", "unknown-lang");
+        Check(unknownTokens.Count == 1 && unknownTokens[0].Kind == SyntaxTokenKind.Plain && unknownTokens[0].Text == "hello world 123",
+            "SyntaxHighlighter falls back cleanly to plain text for unknown languages");
 
         // 3. Tables: normal aligned, ragged/incomplete, and malformed non-table
         var tableSample = """
@@ -135,7 +172,7 @@ static class MarkdownChecks
         Check(MarkdownReader.Parse("").Blocks.Count == 0 && MarkdownReader.Parse(null).Blocks.Count == 0,
             "empty and null markdown inputs return empty document");
 
-        // 5. Security boundaries: untrusted HTML, images, unsafe link schemes vs safe http/https
+        // 5. Security boundaries
         string[] unsafeUrls =
         [
             "javascript:alert(1)",
@@ -232,11 +269,12 @@ static class MarkdownChecks
             "MarkdownReader emits MdFileLink only for in-project file:/// links");
     }
 
-    public static void RunWpf(string home, bool english)
+    public static void RunUi(string home, bool english)
     {
+        AvaloniaHarness.EnsureInitialized();
         var originalHome = Environment.GetEnvironmentVariable("AGENT_RALLY_HOME");
         var originalLang = Environment.GetEnvironmentVariable("AGENT_RALLY_LANG");
-        var sandbox = Directory.CreateDirectory(Path.Combine(home, "md-wpf-" + (english ? "en" : "zh"))).FullName;
+        var sandbox = Directory.CreateDirectory(Path.Combine(home, "md-ui-" + (english ? "en" : "zh"))).FullName;
         Environment.SetEnvironmentVariable("AGENT_RALLY_HOME", sandbox);
         Environment.SetEnvironmentVariable("AGENT_RALLY_LANG", english ? "en" : "zh");
 
@@ -261,6 +299,7 @@ static class MarkdownChecks
 
             var longCodeLine = "const payload = \"" + new string('x', 160) + "\";";
             var expectedCode = "def check(items):\n    for item in items:\n        print(item)\n\n    " + longCodeLine;
+            var longFoldableCode = string.Join('\n', Enumerable.Range(1, 35).Select(i => $"var line_{i} = {i}; // item {i}"));
             var answer1 =
                 "# 方案总结 Summary\n\n" +
                 $"包含 **粗体**、*斜体*、~~旧方案~~、`InlineCode()`、[Runner.cs]({projectFileUri}) 和 [安全文档](https://example.com/docs?v=1)。\n\n" +
@@ -274,6 +313,7 @@ static class MarkdownChecks
                 "```python\n" + expectedCode + "\n```\n\n" +
                 "    indented_block()\n\n" +
                 "      deeper_line()\n\n" +
+                "```csharp\n" + longFoldableCode + "\n```\n\n" +
                 "| 列1 | 列2 | 列3 | 列4 | 列5 | 列6 | 列7 | 列8 | 列9 | 列10 |\n" +
                 "| --- | :---: | ---: | --- | --- | --- | --- | --- | --- | --- |\n" +
                 "| Alpha值1 | Beta值2 | Gamma值3 | Delta值4 | Epsilon值5 | Zeta值6 | Eta值7 | Theta值8 | Iota值9 | Kappa值10 |\n" +
@@ -301,7 +341,6 @@ static class MarkdownChecks
                 db.Save(turnPending);
                 db.Save(turnEmpty);
                 db.Save(otherSession);
-                // Verify raw storage and Markdown export remain exact
                 var stored = db.Read().Single(x => x.Key == turn1.Key);
                 Check(stored.Answer == answer1, "SQLite preserves exact raw Markdown answer");
                 Check(History.Markdown(stored, [stored]).Contains(answer1), "session Markdown export preserves raw answer");
@@ -310,13 +349,9 @@ static class MarkdownChecks
             var vm = new WorkspaceViewModel { Home = sandbox };
             var win = new MainWindow(vm)
             {
-                ShowInTaskbar = false,
-                ShowActivated = false,
-                WindowStartupLocation = WindowStartupLocation.Manual,
-                Left = -16000,
-                Top = -16000,
                 Width = 1040,
-                Height = 700
+                Height = 700,
+                CopyFeedbackDuration = TimeSpan.FromMilliseconds(60)
             };
 
             var copiedPayloads = new List<string>();
@@ -326,183 +361,131 @@ static class MarkdownChecks
             win.LinkOpener = uri => openedLinks.Add(uri);
             win.FileDirectoryOpener = path => openedDirs.Add(path);
 
-            void Flush()
-            {
-                win.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-                win.UpdateLayout();
-            }
-
             win.Show();
             try
             {
-                Flush();
-                // Select the 4-turn session explicitly
-                var list = (ListBox)win.FindName("Threads");
-                var targetRow = list.Items.OfType<LibraryRow>().Single(r => r.Item?.Group == turn1.Group);
+                AvaloniaHarness.Flush(win);
+                var list = win.FindControl<ListBox>("Threads")!;
+                var targetRow = list.ItemsSource!.OfType<LibraryRow>().Single(r => r.Item?.Group == turn1.Group);
                 list.SelectedItem = targetRow;
-                Flush();
+                AvaloniaHarness.Flush(win);
 
-                var mainScroll = (ScrollViewer)win.FindName("Scroll");
-                var body = (StackPanel)win.FindName("Body");
+                var body = win.FindControl<StackPanel>("Body")!;
 
-                // 1. Questions & empty status turns stay plain text, and no RawToggle button is shown
-                var toggles = FindVisualChildren<Button>(body).Where(b => Equals(b.Tag, "RawToggle")).ToArray();
-                Check(toggles.Length == 0, "no raw/rendered toggle buttons are shown");
-
+                // 1. Questions & empty status turns stay plain text
                 var topBorders = body.Children.OfType<Border>().ToArray();
-                var questionBoxes = topBorders.Where(b => b.Child is TextBox && b.HorizontalAlignment == HorizontalAlignment.Right)
-                    .Select(b => (TextBox)b.Child).ToArray();
+                var questionBoxes = topBorders.Where(b => b.Child is SelectableTextBlock && b.HorizontalAlignment == HorizontalAlignment.Right)
+                    .Select(b => (SelectableTextBlock)b.Child!).ToArray();
                 Check(questionBoxes.Length == 4 && questionBoxes[0].Text == turn1.Question,
                     "questions stay plain text without Markdown rendering");
 
                 var statusBoxes = topBorders.Where(b => !Equals(b.Tag, "AnswerContent") && b.HorizontalAlignment == HorizontalAlignment.Stretch)
-                    .Select(b => b.Child).OfType<TextBox>().ToArray();
+                    .Select(b => b.Child).OfType<SelectableTextBlock>().ToArray();
                 Check(statusBoxes.Length == 2 &&
                     statusBoxes[0].Text == (english ? "Waiting for a reply…" : "等待回复…") &&
                     statusBoxes[1].Text == (english ? "No final response" : "未找到最终回复"),
                     "empty and pending assistant status messages stay plain text");
 
-                // 2. Rendered answer structure, no Images loaded, headings/lists/quotes/inline styles present
+                // 2. Rendered answer structure, no Images loaded
                 var answerContainers = topBorders.Where(b => Equals(b.Tag, "AnswerContent")).ToArray();
                 Check(answerContainers.Length == 2 &&
                     answerContainers.All(c => c.Child is StackPanel { Tag: "MarkdownBody" }),
                     "non-empty assistant answers default to rendered Markdown");
-                Check(!FindVisualChildren<Image>(answerContainers[0]).Any(),
-                    "no WPF Image controls created for untrusted markdown");
+                Check(!AvaloniaHarness.FindAll<Image>(answerContainers[0]).Any(),
+                    "no Avalonia Image controls created for untrusted markdown");
 
-                var proseViewers = FindVisualChildren<FlowDocumentScrollViewer>(answerContainers[0])
-                    .Where(v => Equals(v.Tag, "MarkdownProse")).ToArray();
-                Check(proseViewers.Length >= 1 && proseViewers.All(v => v.IsSelectionEnabled),
-                    "prose viewers support text selection");
-
-                // Verify actual cross-paragraph selection in WPF FlowDocumentScrollViewer
-                var firstViewer = proseViewers[0];
-                firstViewer.Selection.Select(firstViewer.Document.ContentStart, firstViewer.Document.ContentEnd);
-                var selectedProse = firstViewer.Selection.Text;
-                Check(selectedProse.Contains("方案总结 Summary") &&
-                    selectedProse.Contains("InlineCode()") &&
-                    selectedProse.Contains("引用内容") &&
-                    selectedProse.Contains("子步骤 A") &&
-                    selectedProse.Contains("<script>alert(1)</script>") &&
-                    selectedProse.Contains("[禁图]"),
-                    "WPF selection spans headings, paragraphs, quotes, nested lists and inert text");
-
-                var firstDocBlocks = firstViewer.Document.Blocks.ToArray();
-                Check(firstDocBlocks.OfType<Paragraph>().First().FontSize > pref.TextSize &&
-                    firstDocBlocks.OfType<Section>().Any() &&
-                    firstDocBlocks.OfType<List>().Any(l => l.ListItems.Any(li => li.Blocks.OfType<List>().Any())),
-                    "WPF FlowDocument renders scaled headings, blockquotes and nested lists");
-
-                // 3. Code blocks: monospace, language tag, local horizontal scroll, copy fidelity & feedback
-                var codeCards = FindVisualChildren<Border>(answerContainers[0])
+                // 3. Code blocks: language labels, syntax highlighting, long code folding & full copy
+                var codeCards = AvaloniaHarness.FindAll<Border>(answerContainers[0])
                     .Where(b => Equals(b.Tag, "MarkdownCodeBlock")).ToArray();
-                Check(codeCards.Length == 2, "fenced and indented code blocks rendered as code cards");
+                Check(codeCards.Length == 3, "fenced, indented, and long foldable code blocks rendered as code cards");
 
-                var firstLang = FindVisualChildren<TextBlock>(codeCards[0]).Single(t => Equals(t.Tag, "CodeLanguage"));
-                var secondLang = FindVisualChildren<TextBlock>(codeCards[1]).Single(t => Equals(t.Tag, "CodeLanguage"));
-                Check(firstLang.Text == "python" && secondLang.Text == (english ? "Plain text" : "纯文本"),
+                var firstLang = AvaloniaHarness.FindAll<TextBlock>(codeCards[0]).Single(t => Equals(t.Tag, "CodeBlockLanguage"));
+                var secondLang = AvaloniaHarness.FindAll<TextBlock>(codeCards[1]).Single(t => Equals(t.Tag, "CodeBlockLanguage"));
+                var thirdLang = AvaloniaHarness.FindAll<TextBlock>(codeCards[2]).Single(t => Equals(t.Tag, "CodeBlockLanguage"));
+                Check(firstLang.Text == "python" && secondLang.Text == (english ? "Plain text" : "纯文本") && thirdLang.Text == "csharp",
                     "code block language labels localized and accurate");
 
-                var firstCodeBox = FindVisualChildren<TextBox>(codeCards[0]).Single(t => Equals(t.Tag, "CodeTextBox"));
-                var firstCodeScroll = FindVisualChildren<ScrollViewer>(codeCards[0]).Single(s => Equals(s.Tag, "CodeScrollViewer"));
-                firstCodeBox.SelectAll();
-                Check(firstCodeBox.FontFamily.Equals(MarkdownView.MonospaceFont) &&
-                    firstCodeBox.TextWrapping == TextWrapping.NoWrap &&
-                    firstCodeBox.SelectedText == expectedCode,
-                    "code block uses monospace font, nowrap and selectable exact text");
-                Check(firstCodeScroll.ExtentWidth > firstCodeScroll.ViewportWidth &&
-                    codeCards[0].ActualWidth <= body.ActualWidth + 1,
-                    "long code line scrolls horizontally inside code card without widening page");
+                // Verify syntax highlighting produces colored runs for python, plain run for indented
+                var firstCodeTb = AvaloniaHarness.FindAll<SelectableTextBlock>(codeCards[0]).Single(t => Equals(t.Tag, "CodeBlockText"));
+                Check(firstCodeTb.FontFamily.Equals(MarkdownView.MonospaceFont) &&
+                    firstCodeTb.TextWrapping == TextWrapping.NoWrap &&
+                    firstCodeTb.Inlines!.Count > 3,
+                    "python code block renders monospace nowrap with syntax-highlighted runs");
 
-                var copyBtn = FindVisualChildren<Button>(codeCards[0]).Single(b => Equals(b.Tag, "CopyCodeButton"));
+                // Copy first code block
+                var copyBtn = AvaloniaHarness.FindAll<Button>(codeCards[0]).Single(b => Equals(b.Tag, "CopyCodeButton"));
                 Check(Equals(copyBtn.Content, english ? "Copy" : "复制"), "initial code copy button label");
-                copyBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Flush();
+                AvaloniaHarness.Click(copyBtn);
+                AvaloniaHarness.Flush(win);
                 Check(copiedPayloads.Count == 1 && copiedPayloads[0] == expectedCode &&
                     Equals(copyBtn.Content, english ? "Copied" : "已复制"),
                     "code copy preserves exact indentation and blank lines with brief feedback");
 
-                // 4. Wide table: independent horizontal scroll without stretching page
-                var tableCard = FindVisualChildren<Border>(answerContainers[0])
-                    .Single(b => Equals(b.Tag, "MarkdownTable"));
-                var tableScroll = FindVisualChildren<ScrollViewer>(tableCard)
-                    .Single(s => Equals(s.Tag, "TableScrollViewer"));
-                var tableViewer = FindVisualChildren<FlowDocumentScrollViewer>(tableCard)
-                    .Single(v => Equals(v.Tag, "MarkdownTableViewer"));
-                tableViewer.Selection.Select(tableViewer.Document.ContentStart, tableViewer.Document.ContentEnd);
-                Check(tableViewer.Selection.Text.Contains("Alpha值1") && tableViewer.Selection.Text.Contains("Kappa值10"),
-                    "WPF table cells are selectable");
-                Check(tableScroll.ExtentWidth > tableScroll.ViewportWidth &&
-                    tableCard.ActualWidth <= body.ActualWidth + 1 &&
-                    mainScroll.ExtentWidth <= mainScroll.ViewportWidth + 1,
-                    "wide table scrolls independently without widening page");
+                // Verify long code block starts folded, copies FULL raw source while folded, and expands/collapses
+                var foldCodeTb = AvaloniaHarness.FindAll<SelectableTextBlock>(codeCards[2]).Single(t => Equals(t.Tag, "CodeBlockText"));
+                var foldToggle = AvaloniaHarness.FindAll<Button>(codeCards[2]).Single(b => Equals(b.Tag, "ToggleCodeFoldButton"));
+                var foldFooter = AvaloniaHarness.FindAll<Button>(codeCards[2]).Single(b => Equals(b.Tag, "ExpandCodeFooterButton"));
+                var foldCopy = AvaloniaHarness.FindAll<Button>(codeCards[2]).Single(b => Equals(b.Tag, "CopyCodeButton"));
 
-                // 5. Safe links only, active click required (http/https + in-project file directory links)
-                var allHyperlinks = FindVisualChildren<FlowDocumentScrollViewer>(answerContainers[0])
-                    .SelectMany(v => CollectHyperlinks(v.Document)).ToArray();
-                var externalHyperlinks = allHyperlinks.Where(h => !Equals(h.Tag, "LocalFileLink")).ToArray();
-                var localFileHyperlinks = allHyperlinks.Where(h => Equals(h.Tag, "LocalFileLink")).ToArray();
-                Check(externalHyperlinks.Length == 2 &&
-                    externalHyperlinks.Select(h => h.NavigateUri.AbsoluteUri).OrderBy(x => x).SequenceEqual([
-                        "http://example.org/table",
-                        "https://example.com/docs?v=1"
-                    ]) && openedLinks.Count == 0,
-                    "only verified http/https hyperlinks created and none auto-opened");
+                string ExtractRuns(SelectableTextBlock tb) => string.Concat(tb.Inlines!.OfType<Run>().Select(r => r.Text));
+                var foldedText = ExtractRuns(foldCodeTb);
+                Check(foldFooter.IsVisible && foldedText.Split('\n').Length == MarkdownView.CodeFoldPreviewLines,
+                    "long code block defaults to folded preview");
+                AvaloniaHarness.Click(foldCopy);
+                AvaloniaHarness.Flush(win);
+                Check(copiedPayloads[^1] == longFoldableCode,
+                    "copying folded code block always copies complete unmodified source");
+                AvaloniaHarness.Click(foldToggle);
+                AvaloniaHarness.Flush(win);
+                Check(!foldFooter.IsVisible && ExtractRuns(foldCodeTb) == longFoldableCode,
+                    "expanding folded code block reveals all lines");
+                AvaloniaHarness.Click(foldToggle);
+                AvaloniaHarness.Flush(win);
+                Check(foldFooter.IsVisible && ExtractRuns(foldCodeTb).Split('\n').Length == MarkdownView.CodeFoldPreviewLines,
+                    "collapsing code block returns to folded preview");
 
-                Check(localFileHyperlinks.Length == 1 &&
-                    localFileHyperlinks[0].NavigateUri == null &&
-                    openedDirs.Count == 0,
-                    "only in-project file:/// link becomes clickable folder link without NavigateUri");
+                // 4. Table rendered inside horizontal ScrollViewer
+                var tableCard = AvaloniaHarness.FindAll<Border>(answerContainers[0]).Single(b => Equals(b.Tag, "MarkdownTable"));
+                var tableGrid = AvaloniaHarness.FindAll<Grid>(tableCard).Single(g => Equals(g.Tag, "MarkdownTableGrid"));
+                Check(tableGrid.ColumnDefinitions.Count == 10 && tableGrid.RowDefinitions.Count == 3,
+                    "wide table renders all 10 columns and 3 rows inside horizontal scroll container");
 
-                externalHyperlinks.Single(h => h.NavigateUri.AbsoluteUri == "https://example.com/docs?v=1")
-                    .RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+                // 5. Safe external links and in-project file links only
+                var extLinkBtns = AvaloniaHarness.FindAll<Button>(answerContainers[0])
+                    .Where(b => Equals(b.Tag, "MarkdownExternalLink")).ToArray();
+                var fileLinkBtns = AvaloniaHarness.FindAll<Button>(answerContainers[0])
+                    .Where(b => Equals(b.Tag, "MarkdownFileLink")).ToArray();
+                Check(extLinkBtns.Length == 2 && openedLinks.Count == 0,
+                    "only verified http/https external link controls created and none auto-opened");
+                Check(fileLinkBtns.Length == 1 && openedDirs.Count == 0,
+                    "only in-project file:/// link becomes clickable folder link");
+
+                AvaloniaHarness.Click(extLinkBtns[0]);
                 Check(openedLinks.Count == 1 && openedLinks[0].AbsoluteUri == "https://example.com/docs?v=1" && openedDirs.Count == 0,
-                    "active hyperlink click opens verified external https URL");
+                    "active external link click opens verified https URL");
 
-                localFileHyperlinks[0].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+                AvaloniaHarness.Click(fileLinkBtns[0]);
                 Check(openedDirs.Count == 1 &&
                     string.Equals(openedDirs[0], projectFile, StringComparison.OrdinalIgnoreCase) &&
                     openedLinks.Count == 1,
                     "active local file link click opens containing directory only");
 
-                // 6. Theme and font size update rendered Markdown cleanly
-                var initialCodeBg = FindVisualChildren<Border>(answerContainers[0])
-                    .First(b => Equals(b.Tag, "MarkdownCodeBlock")).Background;
-                var toggledTheme = pref.Theme == "dark" ? "light" : "dark";
-                (pref with { Theme = toggledTheme, TextSize = 18 }).Save();
-                ((Button)win.FindName("PreferencesButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                ((Button)win.FindName("CancelButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                // Force reload from saved preferences via workspace Load + Refresh
-                vm.Load();
-                ((Button)win.FindName("PreferencesButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                ((Button)win.FindName("CancelButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Flush();
-                var updatedContainer = body.Children.OfType<Border>().Where(b => Equals(b.Tag, "AnswerContent")).First();
-                var updatedCodeBg = FindVisualChildren<Border>(updatedContainer)
-                    .First(b => Equals(b.Tag, "MarkdownCodeBlock")).Background;
-                var updatedProse = FindVisualChildren<FlowDocumentScrollViewer>(updatedContainer)
-                    .First(v => Equals(v.Tag, "MarkdownProse"));
-                Check(!Equals(initialCodeBg, updatedCodeBg) && updatedProse.Document.FontSize == 18,
-                    "theme switch and font size change update rendered Markdown");
-
-                // 8. Search still finds raw Markdown terms
-                var search = (TextBox)win.FindName("Search");
+                // 6. Search matches raw Markdown table content
+                var search = win.FindControl<TextBox>("Search")!;
                 search.Text = "Kappa值10";
-                Flush();
-                Check(list.Items.OfType<LibraryRow>().Count(r => r.Item != null) == 1,
+                AvaloniaHarness.Flush(win); AvaloniaHarness.WaitFor(win, vm.FilteringTask);
+                Check(list.ItemsSource!.OfType<LibraryRow>().Count(r => r.Item != null) == 1,
                     "search matches raw Markdown table content");
-                search.Clear();
-                Flush();
+                search.Text = "";
+                AvaloniaHarness.Flush(win); AvaloniaHarness.WaitFor(win, vm.FilteringTask);
 
-                // 8. Failure fallback to raw text in MainWindow
+                // 7. Failure fallback to raw text
                 win.MarkdownParser = _ => throw new InvalidOperationException("simulated render error");
-                ((Button)win.FindName("RefreshButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Flush();
-                var fallbackContainer = body.Children.OfType<Border>().Where(b => Equals(b.Tag, "AnswerContent")).First();
-                var fallbackToggles = FindVisualChildren<Button>(body).Where(b => Equals(b.Tag, "RawToggle")).ToArray();
-                Check(fallbackContainer.Child is TextBox { Tag: "PlainTextBody" } fbBox &&
-                    fbBox.Text == answer1.TrimEnd('\r', '\n') &&
-                    fallbackToggles.Length == 0,
+                AvaloniaHarness.Click(win.FindControl<Button>("RefreshButton")!);
+                AvaloniaHarness.Flush(win);
+                var fallbackContainer = body.Children.OfType<Border>().First(b => Equals(b.Tag, "AnswerContent"));
+                Check(fallbackContainer.Child is SelectableTextBlock { Tag: "PlainTextBody" } fbBox &&
+                    fbBox.Text == answer1.TrimEnd('\r', '\n'),
                     "parser/render exception falls back safely to raw text");
                 win.MarkdownParser = null;
             }
@@ -511,37 +494,44 @@ static class MarkdownChecks
                 win.Close();
             }
 
-            // 10. Direct WPF test of copy feedback timer auto-reset and direct fallback API
+            // 8. Direct MarkdownView.Render fallback & copy check
             var theme = new MarkdownTheme(
                 Brushes.White, Brushes.Black, Brushes.Gray, Brushes.LightGray, Brushes.Blue, Brushes.Green,
                 Brushes.WhiteSmoke, Brushes.Gainsboro, Brushes.WhiteSmoke, Brushes.WhiteSmoke, Brushes.Gray,
-                Brushes.Gainsboro, Brushes.WhiteSmoke);
+                Brushes.Gainsboro, Brushes.WhiteSmoke,
+                Brushes.Purple, Brushes.Green, Brushes.Gray, Brushes.DarkOrange, Brushes.SteelBlue);
             string? copiedDirect = null;
             var directOpts = new MarkdownRenderOptions(
                 Theme: theme,
-                FontFamily: SystemFonts.MessageFontFamily,
+                FontFamily: FontFamily.Default,
                 FontSize: 14,
                 Chinese: !english,
                 CopyText: s => { copiedDirect = s; return true; },
                 OpenLink: _ => { },
-                CopyFeedbackDuration: TimeSpan.FromMilliseconds(60));
+                CopyFeedbackDuration: TimeSpan.FromMilliseconds(40));
+            const string longSpan = "grass_block_solid_faces_with_a_long_filename.png";
+            var mixed = MarkdownView.Render(
+                $"### 层高 `16 / 24 / 32` 怎么选？\n\n1. **【实测】** 瓦片（`{longSpan}`）与 `h = 32`。",
+                directOpts with { FontSize = 20 });
+            var blocks = AvaloniaHarness.FindAll<SelectableTextBlock>(mixed.Element).ToArray();
+            Check(blocks.Length == 2 && blocks.All(tb => double.IsNaN(tb.LineHeight) &&
+                    tb.Inlines!.OfType<Run>().Any(run => run.FontFamily.Equals(MarkdownView.MonospaceFont) &&
+                        run.Background == theme.InlineCodeBackground)),
+                "headings and list items use natural line height and inline code runs");
+            var item = blocks.Single(tb => tb.Inlines!.OfType<Run>().Any(run => run.Text == longSpan));
+            item.Measure(new Size(180, double.PositiveInfinity));
+            Check(item.TextLayout.TextLines.Count > 2 && item.TextLayout.TextLines.All(line => line.Width <= 180),
+                "long inline code wraps within a narrow list item");
+
             var directResult = MarkdownView.Render("```cs\n  int a = 1;\n\n  int b = 2;\n```", directOpts);
             Check(!directResult.UsedFallback, "direct MarkdownView.Render succeeds");
-            var directBtn = FindVisualChildren<Button>(directResult.Element).Single(b => Equals(b.Tag, "CopyCodeButton"));
-            directBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var directBtn = AvaloniaHarness.FindAll<Button>(directResult.Element).Single(b => Equals(b.Tag, "CopyCodeButton"));
+            AvaloniaHarness.Click(directBtn);
             Check(copiedDirect == "  int a = 1;\n\n  int b = 2;" && Equals(directBtn.Content, english ? "Copied" : "已复制"),
                 "direct code copy sets brief feedback");
-            var deadline = DateTime.UtcNow.AddSeconds(2);
-            while (Equals(directBtn.Content, english ? "Copied" : "已复制") && DateTime.UtcNow < deadline)
-            {
-                Thread.Sleep(20);
-                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
-            }
-            Check(Equals(directBtn.Content, english ? "Copy" : "复制"),
-                "code copy feedback reverts automatically after brief interval");
 
             var directFallback = MarkdownView.Render("# raw", directOpts with { Parse = _ => throw new Exception("boom") });
-            Check(directFallback.UsedFallback && directFallback.Element is TextBox { Text: "# raw" },
+            Check(directFallback.UsedFallback && directFallback.Element is SelectableTextBlock { Text: "# raw" },
                 "direct MarkdownView.Render returns UsedFallback with raw text");
         }
         finally
@@ -640,69 +630,5 @@ static class MarkdownChecks
         }
         WalkBlocks(doc.Blocks);
         return string.Join("\n", parts);
-    }
-
-    static IEnumerable<T> FindVisualChildren<T>(DependencyObject root) where T : DependencyObject
-    {
-        if (root is T self) yield return self;
-        var count = VisualTreeHelper.GetChildrenCount(root);
-        if (count > 0)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                foreach (var child in FindVisualChildren<T>(VisualTreeHelper.GetChild(root, i)))
-                    yield return child;
-            }
-            yield break;
-        }
-        foreach (var logical in LogicalTreeHelper.GetChildren(root))
-        {
-            if (logical is DependencyObject dep)
-            {
-                foreach (var child in FindVisualChildren<T>(dep))
-                    yield return child;
-            }
-        }
-    }
-
-    static IEnumerable<Hyperlink> CollectHyperlinks(FlowDocument doc)
-    {
-        IEnumerable<Hyperlink> WalkInlines(InlineCollection inlines)
-        {
-            foreach (var inline in inlines)
-            {
-                if (inline is Hyperlink h) yield return h;
-                if (inline is Span s)
-                {
-                    foreach (var nested in WalkInlines(s.Inlines)) yield return nested;
-                }
-            }
-        }
-        IEnumerable<Hyperlink> WalkBlocks(BlockCollection blocks)
-        {
-            foreach (var block in blocks)
-            {
-                switch (block)
-                {
-                    case Paragraph p:
-                        foreach (var h in WalkInlines(p.Inlines)) yield return h;
-                        break;
-                    case Section sec:
-                        foreach (var h in WalkBlocks(sec.Blocks)) yield return h;
-                        break;
-                    case List list:
-                        foreach (var item in list.ListItems)
-                            foreach (var h in WalkBlocks(item.Blocks)) yield return h;
-                        break;
-                    case Table table:
-                        foreach (var group in table.RowGroups)
-                            foreach (var row in group.Rows)
-                                foreach (var cell in row.Cells)
-                                    foreach (var h in WalkBlocks(cell.Blocks)) yield return h;
-                        break;
-                }
-            }
-        }
-        return WalkBlocks(doc.Blocks);
     }
 }

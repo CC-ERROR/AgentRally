@@ -5,16 +5,20 @@ namespace Desktop;
 
 /// <summary>
 /// Pure, UI-framework-agnostic state and validation logic for Settings and Setup flows.
-/// Designed to be reused directly when migrating from WPF to Avalonia.
 /// </summary>
 internal static class SettingsLogic
 {
+    public static string ExecutableFileName(string command) =>
+        OperatingSystem.IsWindows() ? command + ".exe" : command;
+
     public static string? ValidateToolPath(string path, string file, bool chinese)
     {
         if (path.Length == 0) return null;
         if (!Path.IsPathFullyQualified(path) || !File.Exists(path))
             return chinese ? $"文件不存在，请选择 {file} 的完整路径。" : $"File not found. Select the full path to {file}.";
-        if (!file.Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase) || !Runner.IsConsoleProgram(path))
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!file.Equals(Path.GetFileName(path), comparison) || !Runner.IsConsoleProgram(path))
             return chinese ? $"请选择命令行工具 {file}，请勿选择桌面应用。" : $"Select the {file} command-line tool, not the desktop app.";
         return null;
     }
@@ -27,7 +31,7 @@ internal static class SettingsLogic
             if (model.StartsWith('-') || model.Any(char.IsControl))
                 throw new InvalidDataException(a.Name + (chinese ? " 的模型 ID 不能以 - 开头或包含控制字符。" : " model ID cannot start with - or contain control characters."));
             var path = draft.For(a.Id).Exe;
-            if (path != current.For(a.Id).Exe && ValidateToolPath(path, a.Command + ".exe", chinese) is string error)
+            if (path != current.For(a.Id).Exe && ValidateToolPath(path, ExecutableFileName(a.Command), chinese) is string error)
                 throw new IOException(error);
         }
     }
@@ -68,7 +72,7 @@ internal static class SettingsLogic
         Assistant assistant, Preferences draft, string? detectedVersion)
     {
         bool locked = draft.DelegationPermission == "read-only";
-        bool full = draft.DelegationPermission == "full-access";
+        bool full = assistant.SupportsFullAccess && draft.DelegationPermission == "full-access";
         var config = draft.For(assistant.Id);
         var edit = assistant.EditAccessLimit;
         var minimum = assistant.MinimumEditVersion;

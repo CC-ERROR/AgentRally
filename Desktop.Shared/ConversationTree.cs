@@ -1,7 +1,5 @@
 using AgentRally.Core;
 using System.IO;
-using System.Windows;
-using Wpf.Ui.Controls;
 
 namespace Desktop;
 
@@ -18,16 +16,18 @@ internal sealed class LibraryLayout
 }
 
 internal enum RowType { Folder, Origin, Session, Pinned }
+internal enum RowIcon { Folder, Pin, Chat }
+
 internal record LibraryRow(RowType Kind, string Key, string Title, int Depth, string Folder,
     int Count = 0, bool Expanded = false, Turn? Item = null, string Tip = "", bool Shortcut = false, string Meta = "")
 {
-    public Thickness Indent => new(Math.Min(Depth, 5) * 14, 0, 0, 0);
+    public double IndentPixels => Math.Min(Depth, 5) * 14;
     public string Arrow => Expanded ? "▾" : "▸";
-    public SymbolRegular Symbol => Kind switch
+    public RowIcon Icon => Kind switch
     {
-        RowType.Pinned => SymbolRegular.Pin24,
-        RowType.Origin => SymbolRegular.Chat24,
-        _ => SymbolRegular.Folder24
+        RowType.Pinned => RowIcon.Pin,
+        RowType.Origin => RowIcon.Chat,
+        _ => RowIcon.Folder
     };
 }
 

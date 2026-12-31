@@ -24,15 +24,15 @@ public sealed class WorkspaceViewModel : ObservableObject
     public string Query
     {
         get => query;
-        set { if (SetProperty(ref query, value)) Filter(); }
+        set { if (SetProperty(ref query, value)) Filter(debounce: true); }
     }
 
     public string Home { get; init; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    public string CliPath { get; init; } = System.IO.Path.Combine(AppContext.BaseDirectory, "agent-rally-cli.exe");
+    public string CliPath { get; init; } = System.IO.Path.Combine(AppContext.BaseDirectory, SkillLauncher.CliFileName);
     public Func<string, Preferences, string?> Find { get; init; } = Runner.Find;
     public Func<string, string, CancellationToken, Task<ToolReport>> Detect { get; init; } = ModelDiscovery.Query;
     // Development apphosts depend on adjacent DLLs and cannot be copied standalone.
-    public string? PublishedCliHash { get; init; } = typeof(WorkspaceViewModel).Assembly
+    public string? PublishedCliHash { get; init; } = (Assembly.GetEntryAssembly() ?? typeof(WorkspaceViewModel).Assembly)
         .GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "PublishedCliHash")?.Value;
     public string SkillEntry => PublishedCliHash == null ? CliPath : SkillLauncher.Entry;
     public string? LauncherProblem { get; private set; }
@@ -80,6 +80,7 @@ public sealed class WorkspaceViewModel : ObservableObject
             if (problem != null) throw new InvalidDataException(problem);
             if (Draft != Saved || JsonSerializer.Serialize(fresh) != JsonSerializer.Serialize(Saved))
                 throw new IOException(Saved.InterfaceLanguage() == "zh-CN" ? "设置已更改，请先保存或重新打开设置。" : "Settings changed. Save or reopen settings first.");
+            using var storageLease = history ? ActivityGuard.EnterStorage(true, Saved.DataDirectory()) : null;
             skipped = new List<string>();
             if (components)
             {
@@ -223,16 +224,18 @@ public sealed class WorkspaceViewModel : ObservableObject
 
     public event Action? DataInvalidated;
 
-    void Apply(Snapshot snapshot, DatabaseStamp? stamp)
+    void Apply(Snapshot snapshot, DatabaseStamp? stamp, bool automatic = false)
     {
         revision++;
         lastRead = stamp;
+        // The bounded Markdown cache is keyed by raw content and project root.
+        // Keep it on append, but release old content on deletion or explicit refresh.
+        if (!automatic || snapshot.TotalTurns < TotalTurns) DataInvalidated?.Invoke();
         Tree = snapshot.Tree;
         savedLayout = snapshot.Layout;
         Summaries = snapshot.Summaries;
         Facets = snapshot.Facets;
         TotalTurns = snapshot.TotalTurns;
-        DataInvalidated?.Invoke();
         Filter();
     }
 
@@ -267,6 +270,7 @@ public sealed class WorkspaceViewModel : ObservableObject
             var generation = revision;
             var previous = lastRead;
             var previousSummaries = Summaries;
+            var previousTree = Tree;
             var layout = savedLayout;
             var result = await Task.Run(() =>
             {
@@ -275,9 +279,10 @@ public sealed class WorkspaceViewModel : ObservableObject
                 if (stamp == null || stamp != previous)
                 {
                     var data = History.ReadExistingSummaries(directory, out var json, out var facets);
-                    // When stamp changed, the DB file was modified (possibly an answer-only update).
-                    if (stamp != null || layout != json || !data.SequenceEqual(previousSummaries))
-                        next = BuildSnapshot(data, facets, json, chinese);
+                    // Answers aren't part of the summary. Reuse the tree, but still validate the visible page.
+                    next = layout == json && data.SequenceEqual(previousSummaries)
+                        ? new Snapshot(data, facets, json, previousTree, data.Sum(s => s.TurnCount))
+                        : BuildSnapshot(data, facets, json, chinese);
                 }
                 return (stamp, next);
             });
@@ -285,7 +290,7 @@ public sealed class WorkspaceViewModel : ObservableObject
             if (generation != revision || directory != Saved.DataDirectory()) return false;
             lastRead = result.stamp;
             if (result.next == null) return false;
-            Apply(result.next, result.stamp);
+            Apply(result.next, result.stamp, automatic: true);
             return true;
         }
         finally { polling = false; }
@@ -306,36 +311,62 @@ public sealed class WorkspaceViewModel : ObservableObject
     }
 
     public event Action? Filtered;
-    void Filter()
+    CancellationTokenSource? pendingSearch;
+    internal Task FilteringTask { get; private set; } = Task.CompletedTask;
+    public event Action<Exception>? SearchFailed;
+    public void CancelSearch() => pendingSearch?.Cancel();
+
+    void Filter(bool debounce = false)
     {
-        string q = Query.Trim();
+        CancelSearch();
+        var q = Query.Trim();
         if (q.Length == 0 && FilterCount == 0)
         {
-            SearchHits = new Dictionary<string, string>();
-            Sessions = Tree.All;
-            OnPropertyChanged(nameof(Sessions));
-            Filtered?.Invoke();
+            Publish(Tree.All, new());
+            FilteringTask = Task.CompletedTask;
             return;
         }
+        FilteringTask = RunFilterAsync(q, debounce);
+    }
 
+    async Task RunFilterAsync(string q, bool debounce)
+    {
+        using var request = new CancellationTokenSource();
+        pendingSearch = request;
+        var token = request.Token;
         var directory = Saved.DataDirectory();
-        var hits = History.SearchExistingGroups(directory, q, Sender, Recipient, Model, Access);
-        var matched = new HashSet<string>(hits.Keys, StringComparer.Ordinal);
-        if (q.Length > 0)
+        var tree = Tree;
+        var (sender, recipient, model, access) = (Sender, Recipient, Model, Access);
+        bool withFacets = FilterCount != 0;
+        try
         {
-            HashSet<string>? facetAllowed = FilterCount > 0
-                ? History.SearchExistingGroups(directory, "", Sender, Recipient, Model, Access).Keys.ToHashSet(StringComparer.Ordinal)
-                : null;
-            foreach (var t in Tree.All)
+            if (debounce && q.Length > 0) await Task.Delay(300, token);
+            var (hits, allowed) = await Task.Run(() =>
             {
-                if (matched.Contains(t.Group)) continue;
-                if (facetAllowed != null && !facetAllowed.Contains(t.Group)) continue;
-                if (Tree.Matches(t, q) || t.Route.Contains(q, StringComparison.OrdinalIgnoreCase))
-                    matched.Add(t.Group);
-            }
+                var matches = History.SearchExistingGroups(directory, q, sender, recipient, model, access, token);
+                var facets = q.Length > 0 && withFacets
+                    ? History.SearchExistingGroups(directory, "", sender, recipient, model, access, token) : null;
+                return (matches, facets);
+            }, token);
+            if (token.IsCancellationRequested || tree != Tree || directory != Saved.DataDirectory()) return;
+            // Layout can change while SQLite runs. Read it only on the UI thread.
+            var sessions = tree.All.Where(t => hits.ContainsKey(t.Group) ||
+                (q.Length > 0 && (allowed == null || allowed.ContainsKey(t.Group)) &&
+                 (tree.Matches(t, q) || t.Route.Contains(q, StringComparison.OrdinalIgnoreCase)))).ToArray();
+            Publish(sessions, q.Length > 0 ? hits : new());
         }
-        SearchHits = q.Length > 0 ? hits : new Dictionary<string, string>();
-        Sessions = Tree.All.Where(t => matched.Contains(t.Group)).ToArray();
+        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { SearchFailed?.Invoke(ex); }
+        finally
+        {
+            if (pendingSearch == request) pendingSearch = null;
+        }
+    }
+
+    void Publish(IReadOnlyList<Turn> sessions, Dictionary<string, string> hits)
+    {
+        SearchHits = hits;
+        Sessions = sessions;
         OnPropertyChanged(nameof(Sessions));
         Filtered?.Invoke();
     }

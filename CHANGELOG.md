@@ -2,6 +2,15 @@
 
 All notable changes to AgentRally are documented in this file. Detailed per-release notes remain available under [`docs/`](docs/).
 
+## [0.9.0]
+
+- Moved the desktop app to Avalonia. Added macOS ARM64 and Linux x64 preview packaging alongside the Windows x64 portable bundle.
+- Added syntax highlighting, cancellation for history searches and checks for project links that traverse symbolic links or junctions.
+- Unified assistant capabilities, session validation and cleanup in the [adapter API](docs/agent-adapters.md).
+- Markdown export now reads and renders the conversation before opening the destination. Failed reads and missing sessions leave existing files intact.
+- Independent Windows profiles can run tasks and cleanup concurrently. Profiles sharing a history directory still block cleanup during active tasks.
+- [Release notes and upgrade instructions](docs/V0.9.0.md)
+
 ## [0.8.7]
 
 - **Light theme polish & desktop UX**: refined Codex-inspired light-mode palette (`Page` / `Side` / `Card` / `Control` surface hierarchy, aligned hover/selected states, crisper bubbles and Markdown contrast); simplified the sidebar to a pure 2-level folder-session tree with multi-turn counts and non-completed status tags; added sender/recipient assistant icons and model labels to conversation turns with multi-turn numbering and dividers; hid the redundant Settings back button so Save/Cancel returns directly to chat.

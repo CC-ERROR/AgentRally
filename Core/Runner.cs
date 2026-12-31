@@ -61,6 +61,13 @@ public static class Runner
 
     public static bool IsConsoleProgram(string path)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            if (!File.Exists(path) || Directory.Exists(path)) return false;
+            const UnixFileMode mask = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+            try { return (File.GetUnixFileMode(path) & mask) != 0; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        }
         try
         {
             using var stream = File.OpenRead(path);
@@ -103,19 +110,13 @@ public static class Runner
             StandardErrorEncoding = Encoding.UTF8
         };
         var adapter = target.Length > 0 && AgentRegistry.TryGet(target, out var a) ? a : null;
+        var environment = new AgentEnvironment(adapter);
         foreach (var key in info.Environment.Keys.ToArray())
             if (PrivateVariables.Contains(key) ||
                 key.Equals("ANTIGRAVITY_CONVERSATION_ID", StringComparison.OrdinalIgnoreCase) ||
                 key.Equals("CLAUDE_CODE_SESSION_ID", StringComparison.OrdinalIgnoreCase) ||
                 key.Equals("CLAUDECODE", StringComparison.OrdinalIgnoreCase) || key.Equals("AGENT_RALLY_CLIENT", StringComparison.OrdinalIgnoreCase) ||
-                (adapter != null ? adapter.ShouldStripEnvironmentVariable(key)
-                    : key.StartsWith("ANTHROPIC_", StringComparison.OrdinalIgnoreCase) ||
-                      key.StartsWith("CLAUDE_", StringComparison.OrdinalIgnoreCase) ||
-                      key.StartsWith("GEMINI_", StringComparison.OrdinalIgnoreCase) ||
-                      key.Equals("GOOGLE_API_KEY", StringComparison.OrdinalIgnoreCase) ||
-                      key.StartsWith("CODEX_", StringComparison.OrdinalIgnoreCase) ||
-                      key.StartsWith("OPENAI_", StringComparison.OrdinalIgnoreCase) ||
-                      key.StartsWith("CHATGPT_", StringComparison.OrdinalIgnoreCase)))
+                environment.ShouldStrip(key))
                 info.Environment.Remove(key);
         info.Environment["AGENT_RALLY_DEPTH"] = "1";
         return info;
@@ -147,7 +148,9 @@ public static class Runner
             : t.Write
             ? "Workspace edit request. Implement only the requested changes in this workspace. Preserve unrelated and uncommitted work. Do not edit permissions, credentials or AgentRally settings, commit, publish or deploy. Report changed paths, verification, limitations and pending work. " +
               (settings.UseShell(Assistants.Get(t.Target))
-                  ? "Use only mcp__agentrally__shell for PowerShell commands. It runs in a Windows AppContainer. If unavailable report it and never substitute another shell. "
+                  ? (OperatingSystem.IsWindows()
+                      ? "Use only mcp__agentrally__shell for PowerShell commands. It runs in a Windows AppContainer. If unavailable report it and never substitute another shell. "
+                      : "Use only the sandboxed Bash tool for shell commands. It runs in an OS sandbox with restricted filesystem and network access. If blocked or unavailable report it and never attempt unsandboxed execution. ")
                   : Assistants.Get(t.Target).FileEditsOnly
                   ? "Only create or edit project files. No shell commands. Return suggested test commands for the caller to run. "
                   : "Run permitted tests. ")
@@ -234,7 +237,6 @@ public static class Runner
         var lookup = find ?? Find;
         var groups = sessions
             .Where(s => s.Target.Length > 0 && s.Session.Length > 0)
-            .DistinctBy(s => (s.Target, s.Session.ToLowerInvariant()))
             .GroupBy(s => s.Target, StringComparer.Ordinal)
             .ToArray();
         if (groups.Length == 0) return [];
@@ -243,7 +245,7 @@ public static class Runner
         {
             if (!AgentRegistry.TryGet(group.Key, out var adapter)) return;
             var exe = lookup(adapter!.Id, settings);
-            foreach (var item in group)
+            foreach (var item in group.DistinctBy(s => s.Session, adapter.SessionComparer))
             {
                 token.ThrowIfCancellationRequested();
                 if (!adapter.ValidSession(item.Session)) continue;

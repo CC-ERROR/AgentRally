@@ -32,7 +32,7 @@ public sealed record AgentDescriptor(
     string Prefix = "/",
     DiscoveryProtocol Discovery = DiscoveryProtocol.Manual,
     SkillInjectionStrategy SkillStrategy = SkillInjectionStrategy.SkillDirectory,
-    AgentCapabilities Capabilities = AgentCapabilities.ReadOnly | AgentCapabilities.WorkspaceWrite | AgentCapabilities.FullAccess,
+    AgentCapabilities Capabilities = AgentCapabilities.ReadOnly,
     string IconPathData = "",
     string IconColor = "");
 
@@ -78,7 +78,11 @@ public interface IAgentAdapter
     string? ReadSourceSessionFromEnvironment();
     bool ShouldStripEnvironmentVariable(string key);
     bool ValidSession(string id);
+    bool ValidSourceSession(string id);
+    StringComparer SessionComparer { get; }
     IAgentStreamParser CreateStreamParser();
+    Task CleanupEphemeralSessionAsync(string exe, string sessionId, CancellationToken token);
+    Task<string?> DeleteNativeSessionAsync(string? exe, string sessionId, CancellationToken token);
     Task CheckWriteAsync(string exe, CancellationToken token);
     string ReportedModel(string output);
     void Configure(ProcessStartInfo info, Turn turn, string prompt, Preferences settings, bool review);
@@ -88,10 +92,41 @@ public interface IAgentAdapter
     string RenderSkillPromptHint();
 }
 
+internal sealed class AgentEnvironment
+{
+    readonly HashSet<string> sessions = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> reserved = new(StringComparer.OrdinalIgnoreCase) { "GOOGLE_API_KEY" };
+    readonly HashSet<string> prefixes = new(StringComparer.OrdinalIgnoreCase)
+        { "ANTHROPIC_", "CLAUDE_", "GEMINI_", "CODEX_", "OPENAI_", "CHATGPT_" };
+    readonly HashSet<string> allowed;
+    readonly string[] allowedPrefixes;
+
+    // Capture one catalog snapshot per process. Declaring a provider-specific
+    // credential also hides it from every other provider.
+    internal AgentEnvironment(Assistant? recipient)
+    {
+        foreach (var a in AgentRegistry.All)
+        {
+            if (a.SourceSessionEnvVar.Length > 0) sessions.Add(a.SourceSessionEnvVar);
+            reserved.UnionWith(a.KeptEnvironmentVariables);
+            prefixes.UnionWith(a.KeptEnvironmentPrefixes.Where(p => p.Length > 0));
+        }
+        allowed = new(recipient?.KeptEnvironmentVariables ?? [], StringComparer.OrdinalIgnoreCase);
+        allowedPrefixes = recipient?.KeptEnvironmentPrefixes.Where(p => p.Length > 0).ToArray() ?? [];
+    }
+
+    internal bool ShouldStrip(string key)
+    {
+        if (sessions.Contains(key)) return true;
+        if (allowed.Contains(key) || allowedPrefixes.Any(p => key.StartsWith(p, StringComparison.OrdinalIgnoreCase))) return false;
+        return reserved.Contains(key) || prefixes.Any(p => key.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
 public static class AgentRegistry
 {
     static readonly object Gate = new();
-    static List<Assistant> adapters = [new Codex(), new Antigravity(), new ClaudeCode()];
+    static IReadOnlyList<Assistant> adapters = Array.AsReadOnly<Assistant>([new Codex(), new Antigravity(), new ClaudeCode()]);
     static Dictionary<string, Assistant> index = BuildIndex(adapters);
 
     static Dictionary<string, Assistant> BuildIndex(IEnumerable<Assistant> items) =>
@@ -99,7 +134,7 @@ public static class AgentRegistry
 
     public static IReadOnlyList<Assistant> All
     {
-        get { lock (Gate) return adapters.ToArray(); }
+        get { lock (Gate) return adapters; }
     }
 
     public static Assistant Get(string id)
@@ -118,14 +153,23 @@ public static class AgentRegistry
         lock (Gate) return index.TryGetValue(id, out var a) ? a.Name : id;
     }
 
+    public static bool ValidSourceSession(string source, string session) =>
+        session.Length > 0 && !session.Any(char.IsControl) &&
+        (source.Length == 0 ? Guid.TryParseExact(session, "D", out _) :
+            TryGet(source, out var adapter) && adapter!.ValidSourceSession(session));
+
     public static void Register(Assistant adapter)
     {
         ArgumentNullException.ThrowIfNull(adapter);
+        // IDs double as skill directory suffixes, CLI arguments and control names.
+        if (string.IsNullOrEmpty(adapter.Id) || adapter.Id[0] == '-' ||
+            adapter.Id.Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-'))
+            throw new ArgumentException("Use lowercase letters, digits and internal hyphens for assistant IDs.", nameof(adapter));
         lock (Gate)
         {
             if (index.ContainsKey(adapter.Id))
                 throw new InvalidOperationException("Duplicate assistant ID: " + adapter.Id);
-            adapters = [.. adapters, adapter];
+            adapters = Array.AsReadOnly<Assistant>([.. adapters, adapter]);
             index = BuildIndex(adapters);
         }
     }
@@ -135,7 +179,7 @@ public static class AgentRegistry
         lock (Gate)
         {
             if (!index.ContainsKey(id)) return false;
-            adapters = adapters.Where(a => a.Id != id).ToList();
+            adapters = Array.AsReadOnly(adapters.Where(a => a.Id != id).ToArray());
             index = BuildIndex(adapters);
             return true;
         }
@@ -147,16 +191,18 @@ public static class AgentRegistry
     public static IDisposable UseScoped(Assistant adapter)
     {
         Register(adapter);
-        return new Scope(adapter.Id);
+        return new Scope(adapter);
     }
 
-    sealed class Scope(string id) : IDisposable
+    sealed class Scope(Assistant adapter) : IDisposable
     {
         int disposed;
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref disposed, 1) == 0)
-                Unregister(id);
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            lock (Gate)
+                if (index.TryGetValue(adapter.Id, out var current) && ReferenceEquals(current, adapter))
+                    Unregister(adapter.Id);
         }
     }
 }

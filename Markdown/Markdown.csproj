@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Core/ProjectPath.cs" Link="ProjectPath.cs" />
     <PackageReference Include="Markdig" Version="1.8.0" />
   </ItemGroup>
 

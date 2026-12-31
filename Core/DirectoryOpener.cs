@@ -14,20 +14,6 @@ public sealed class PlatformDirectoryOpener : IDirectoryOpener
 
     static bool HasUnsafeChars(string value) => value.Any(ch => char.IsControl(ch) || ch == '"');
 
-    static bool IsWithinRoot(string? path, string? root)
-    {
-        if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(root)) return false;
-        if (!Path.IsPathFullyQualified(path) || !Path.IsPathFullyQualified(root)) return false;
-        var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return fullPath.Equals(fullRoot, comparison) ||
-            (fullPath.StartsWith(fullRoot, comparison) &&
-             fullPath.Length > fullRoot.Length &&
-             fullPath[fullRoot.Length] == Path.DirectorySeparatorChar);
-    }
-
     public bool OpenDirectory(string? directory, bool chinese, out string? error)
     {
         error = null;
@@ -55,7 +41,7 @@ public sealed class PlatformDirectoryOpener : IDirectoryOpener
     public bool RevealInDirectory(string? fullPath, string? projectRoot, bool chinese, out string? error)
     {
         error = null;
-        if (string.IsNullOrWhiteSpace(fullPath) || HasUnsafeChars(fullPath) || !IsWithinRoot(fullPath, projectRoot))
+        if (string.IsNullOrWhiteSpace(fullPath) || HasUnsafeChars(fullPath) || !AgentRally.Paths.ProjectPath.Contains(fullPath, projectRoot))
             return false;
 
         try
@@ -71,7 +57,7 @@ public sealed class PlatformDirectoryOpener : IDirectoryOpener
             }
 
             var parent = Path.GetDirectoryName(normalized);
-            if (IsWithinRoot(parent, projectRoot) && Directory.Exists(parent))
+            if (AgentRally.Paths.ProjectPath.Contains(parent, projectRoot) && Directory.Exists(parent))
                 return OpenDirectory(parent!, chinese, out error);
 
             error = chinese ? "找不到该文件或目录" : "File or folder not found";

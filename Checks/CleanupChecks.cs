@@ -37,7 +37,21 @@ static class CleanupChecks
             File.WriteAllText(keep, "keep");
             using (ActivityGuard.Enter(false))
             using (ActivityGuard.Enter(false))
+            using (ActivityGuard.EnterStorage(false, storage))
             {
+                try
+                {
+                    Environment.SetEnvironmentVariable("AGENT_RALLY_HOME", Path.Combine(temp, "other"));
+                    using var independent = ActivityGuard.Enter(true);
+                    try { using var shared = ActivityGuard.EnterStorage(true, storage); throw new Exception("shared database unprotected"); }
+                    catch (IOException) { }
+                    var alias = Path.Combine(home, ".");
+                    Environment.SetEnvironmentVariable("AGENT_RALLY_HOME", OperatingSystem.IsWindows() ? alias.ToUpperInvariant() : alias);
+                    try { using var same = ActivityGuard.Enter(true); throw new Exception("profile alias bypassed guard"); }
+                    catch (IOException) { }
+                }
+                finally { Environment.SetEnvironmentVariable("AGENT_RALLY_HOME", home); }
+                Console.WriteLine("PASS independent profiles, shared storage and normalized profile aliases");
                 try { vm.CleanUp(true, true, true); throw new Exception("busy cleanup"); }
                 catch (IOException) { }
                 Check(File.Exists(Preferences.FilePath) && File.Exists(skills[1].FileName), "busy task protected");
@@ -145,11 +159,26 @@ static class CleanupChecks
                 mklink.WaitForExit(5000);
                 if (mklink.ExitCode == 0 && Directory.Exists(junction))
                 {
+                    Check(!AgentRally.Markdown.SafeLocalFileLink.TryResolve(
+                        new Uri(Path.Combine(junction, "canary.txt")).AbsoluteUri, claudeConfig, out _),
+                        "project file links reject a junction to an external folder");
                     var linkedErr = claude.DeleteNativeSessionAsync(null, linkedId, default).GetAwaiter().GetResult();
                     Check(linkedErr != null && File.Exists(canary) && File.ReadAllText(canary) == "intact",
                         "Claude native cleanup skips linked directory without touching target");
                     Directory.Delete(junction, false);
                 }
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                var link = Path.Combine(claudeConfig, "linked-project");
+                Directory.CreateSymbolicLink(link, root);
+                try
+                {
+                    Check(!AgentRally.Markdown.SafeLocalFileLink.IsWithinRoot(Path.Combine(link, "missing"), claudeConfig),
+                        "project file links reject an intermediate symlink");
+                }
+                finally { Directory.Delete(link); }
             }
 
             // Invalid relative CLAUDE_CONFIG_DIR rejected safely

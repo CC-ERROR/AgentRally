@@ -1,9 +1,9 @@
 <Project>
   <PropertyGroup>
-    <Version>0.8.7</Version>
+    <Version>0.9.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>AgentRally</Product>
     <Company>AgentRally</Company>
-    <ApplicationIcon>$(MSBuildThisFileDirectory)Desktop/app.ico</ApplicationIcon>
+    <ApplicationIcon>$(MSBuildThisFileDirectory)Desktop/Assets/app.ico</ApplicationIcon>
   </PropertyGroup>
 </Project>

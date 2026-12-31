@@ -8,7 +8,10 @@ namespace AgentRally.Core;
 // installed under this name. Only forward to an identical, locked CLI binary.
 public static class SkillLauncher
 {
-    public const string Name = "agent-rally.exe";
+    public static string Name => OperatingSystem.IsWindows() ? "agent-rally.exe" : "agent-rally";
+    public static string CliFileName => OperatingSystem.IsWindows() ? "agent-rally-cli.exe" : "agent-rally-cli";
+    static StringComparison PathComparison => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     public static string Folder => Path.Combine(History.Root, "bin");
     public static string Entry => Path.Combine(Folder, Name);
     public static string Registration => Path.Combine(History.Root, "installation.json");
@@ -26,20 +29,27 @@ public static class SkillLauncher
     static FileStream OpenCli(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
-            !string.Equals(Path.GetFileName(path), "agent-rally-cli.exe", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetFileName(path), CliFileName, PathComparison) ||
             !File.Exists(path))
-            throw new IOException("Missing agent-rally-cli.exe. " + Repair);
+            throw new IOException($"Missing {CliFileName}. " + Repair);
         RejectLink(path);
         return File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
-    static void Replace(string path, Action<Stream> write)
+    static void Replace(string path, Action<Stream> write, bool executable = false)
     {
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 write(output);
+            if (executable && !OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(temp,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            }
             File.Move(temp, path, true);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -47,7 +57,7 @@ public static class SkillLauncher
 
     public static void Register(string cli, string expectedHash)
     {
-        using var activity = OperatingSystem.IsWindows() ? ActivityGuard.Enter(false) : null;
+        using var activity = ActivityGuard.Enter(false);
         using var source = OpenCli(cli);
         if (!string.Equals(Digest(source), expectedHash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("CLI does not match AgentRally. Extract both files from the same package.");
@@ -65,7 +75,7 @@ public static class SkillLauncher
         if (refresh)
         {
             source.Position = 0;
-            Replace(Entry, stream => source.CopyTo(stream));
+            Replace(Entry, stream => source.CopyTo(stream), executable: true);
         }
         var data = JsonSerializer.SerializeToUtf8Bytes(new Installation(cli, typeof(SkillLauncher).Assembly.GetName().Version!.ToString()));
         if (File.Exists(Registration))
@@ -82,7 +92,7 @@ public static class SkillLauncher
         RejectLink(History.Root);
         RejectLink(Registration);
         var owner = JsonSerializer.Deserialize<Installation>(File.ReadAllText(Registration));
-        if (expectedHash == null || !string.Equals(owner?.CliPath, cli, StringComparison.OrdinalIgnoreCase))
+        if (expectedHash == null || !string.Equals(owner?.CliPath, cli, PathComparison))
             throw new IOException($"Launcher belongs to another installation. Check {Registration}");
         if (!File.Exists(Entry)) return;
         RejectLink(Folder);
@@ -103,7 +113,7 @@ public static class SkillLauncher
     public static int Forward(string[] args)
     {
         var self = Environment.ProcessPath!;
-        if (!string.Equals(self, Entry, StringComparison.OrdinalIgnoreCase) || !File.Exists(Registration))
+        if (!string.Equals(self, Entry, PathComparison) || !File.Exists(Registration))
             throw new IOException("Missing AgentRally registration. " + Repair);
         RejectLink(Registration);
         var registration = JsonSerializer.Deserialize<Installation>(File.ReadAllText(Registration));

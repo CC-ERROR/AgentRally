@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.8.7-2563eb" alt="Version 0.8.7" />
-  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20跨平台%20CLI-0ea5e9" alt="Platform" />
+  <img src="https://img.shields.io/badge/version-0.9.0-2563eb" alt="Version 0.9.0" />
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Avalonia-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
 </p>
 
@@ -20,7 +20,7 @@
   简体中文 ·
   <a href="https://github.com/CC-ERROR/AgentRally/releases/latest"><strong>下载 Windows x64 便携版</strong></a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
-  <a href="docs/V0.8.7.md">v0.8.7 说明</a> ·
+  <a href="docs/V0.9.0.md">v0.9.0 说明</a> ·
   <a href="docs/V0.8.md">会话管理</a>
 </p>
 
@@ -40,7 +40,7 @@
 - **分级权限与独立回审** — 支持 `read-only`、`on-request`（默认）、`workspace-write` 和 `full-access` 四档委派权限，以及一次独立回审（`review-once`）；Claude Code 默认只读，授权后可新建或编辑项目文件。
 - **桌面端向导与技能管理** — 提供首次引导向导、CLI 与模型自动检测、技能一键安装 / 重装 / 卸载，以及系统托盘驻留。
 - **本地记录与隐私优先** — 本地 SQLite 存储，按工作目录与原始对话自动分组，支持导出 Markdown、环境变量脱敏过滤以及单轮 `--no-save` 跳过记录。
-- **跨平台命令行** — Windows x64 提供含 .NET 运行时的免安装便携包；Linux 与 macOS 可单独构建 CLI 使用。
+- **桌面端与命令行** — Windows x64 便携包自带 .NET 运行时。macOS ARM64 和 Linux x64 提供同一套 Avalonia 桌面端的预览构建，详见[平台说明](docs/V0.9.0.md)。
 
 ---
 
@@ -53,7 +53,7 @@
 
 ### 2. 完成向导并安装技能
 
-首次启动按 4 步向导选择助手、检测本机 CLI 与模型、确认委派权限并安装技能。配置完成后，可在首页直接切换模型或管理各个协作方向：
+首次启动按 3 步向导选择助手、检测本机 CLI 并确认默认权限、安装技能。配置完成后，可在首页直接切换模型、思考强度或管理各个协作方向：
 
 ![首页的技能卡片与模型选择](docs/setup.png)
 
@@ -78,10 +78,9 @@
 
 ![首次启动设置向导](docs/guide.png)
 
-1. **选择助手** — 任选两位或全选（新用户默认全选三位，升级保留原有选择）。同时可设置 AI 交流语言和是否开启本机明文记录（默认跟随界面语言并开启记录）。
-2. **连接与模型** — 仅显示已选助手，默认双向协作；单向使用时选定发起方和接收方即可。Codex 请教 Antigravity 需登录 `agy.exe`，反向需登录 `codex.exe`。可指定模型或跟随工具默认值。
-3. **委派权限** — 选择允许的操作范围和回审方式，点击 **保存并继续**。
-4. **安装与试用** — 切换发起方逐个安装或批量安装待处理技能。点击 **完成** 不会自动安装。
+1. **选择助手** — 任选两位或全选（新用户默认全选三位，升级保留原有选择），并可设置是否自动记录本机明文历史（默认开启）。更多角色和语言选项可在设置中随时调整。
+2. **环境与权限** — 自动检测所选助手的本机 CLI 状态（缺失 CLI 时可一键切为「仅作发起方」，Antigravity 支持透明确认的一键安装 CLI），并设置全局默认委派权限，点击 **保存并继续**。
+3. **安装与试用** — 切换发起方逐个安装或批量安装待处理技能，并可直接在卡片上切换模型与思考强度。点击 **完成** 不会自动安装。
 
 双向使用时，选两位助手可安装 2 个技能，选三位可安装 6 个。取消选择会保留已有技能文件、路径、模型和权限设置。点击 **完成** 或 **跳过向导** 后当前版本不再自动弹出；**稍后提醒**、按 `Esc` 或关闭窗口会保持待完成状态且不撤销已保存设置。随时可从 **技能管理 → 重新打开设置向导** 再次进入。
 
@@ -98,7 +97,7 @@
 - 请先[安装 Claude Code CLI](https://code.claude.com/docs/en/setup)（Windows 请使用支持 `--safe-mode` 的原生 `claude.exe`）。使用账号时，在 CLI 中登录即可。
 - 使用第三方 API 时，文件编辑模式支持用户级 `~/.claude/settings.json`（或 `CLAUDE_CONFIG_DIR` 下的同名文件）中 `env` 里的 `ANTHROPIC_BASE_URL` 和配套的 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`。地址需使用 HTTPS 或本机回环 HTTP。若进程已指定上述任一变量或 `CLAUDE_CODE_OAUTH_TOKEN`，请在进程环境里配齐连接信息。AgentRally 仅将选定的连接和模型配置传给 Claude 子进程，不从项目配置读取凭据。
 - 检测使用 `auth status` 与无提问的初始化请求；模型列表来自本机 CLI，检测不可用时可跟随默认值或手动输入模型 ID / 别名。
-- 委派开发时，在向导第 3 步 **委派权限** 或 **设置 → 协作设置** 将全局权限设为「按任务授权」，将 Claude Code 设为「跟随全局」（默认仅编辑文件），并在每个发起方安装或更新一次 `ask-claude`。例如在 Codex 中输入：`$ask-claude 请在 README.md 中补充启动命令，只修改这个文件。`
+- 委派开发时，在向导第 2 步 **环境与权限** 或 **设置 → 协作设置** 将全局权限设为「按任务授权」，将 Claude Code 设为「跟随全局」（默认仅编辑文件），并在每个发起方安装或更新一次 `ask-claude`。例如在 Codex 中输入：`$ask-claude 请在 README.md 中补充启动命令，只修改这个文件。`
 - 修改文件需要 Claude Code 2.1.314 或更高版本并支持受限参数。复核始终只读。未启用沙箱命令时，由发起方按授权执行测试。仅用于可信项目，运行项目脚本前请先检查改动。
 - **可选的 PowerShell 沙箱** — 在「协作设置」勾选「允许 Claude Code 在 Windows 沙箱内运行 PowerShell」，保存后在「技能管理」更新已有的 `ask-claude`，再开始新会话。仅适用于支持 [Windows 11 实验性沙箱接口](https://learn.microsoft.com/windows/win32/secauthz/createprocessinsandbox) 的 64 位系统，无需 WSL 或 Docker。只对可写任务提供 `mcp__agentrally__shell`（`writeMode: sandbox-shell`）。内置终端仍关闭，命令模式用 `--restricted` 和 `--strict-mcp-config` 加载专用工具，不使用会屏蔽该工具的 `--safe-mode`。
 - 命令及其子进程在 AppContainer 中运行，仅为本地项目目录额外授予读写权限，不授予网络能力。系统工具和系统允许的其他资源仍可能可读。每条命令限时 120 秒，最多返回 32 KiB 输出。依赖下载、用户缓存和目录链接可能不可用。缺少沙箱时只保留文件工具，启动失败时不会改用普通终端。可用 `dotnet run --project Checks -c Release -- --sandbox-test` 测试。
@@ -148,7 +147,7 @@ agent-rally-cli ask antigravity --write --task "修改 README.md 的安装步骤
 ![外观设置](docs/settings.png)
 
 - **外观与常规** — 支持跟随系统 / 浅色 / 深色主题、字体字号、界面语言和刷新频率。
-- **模型检测** — 首页、向导与 **AI 连接** 会运行 CLI 查询版本、登录状态与模型列表（可能联网但不发送提问，登录结果缓存 5 分钟）。切换账号或确认新路径可信后点击 **重新检测**。首页和安装卡片上的模型选择立即保存，下次调用即生效，无需重装技能；单次 `--model ID` 优先级最高。
+- **模型与思考强度** — 首页、向导与 **AI 连接** 会运行 CLI 查询版本、登录状态与模型列表（可能联网但不发送提问，登录结果缓存 5 分钟）。切换账号或确认新路径可信后点击 **重新检测**。首页和安装卡片上的模型与思考强度选择立即保存，下次调用即生效，无需重装技能；单次 `--model ID` 与 `--effort LEVEL` 优先级最高。
 - **保存设置** — 点击 **保存** 后，页面会短暂显示「已保存」。你可以在原位置继续编辑，或点击 **取消** 放弃上次保存后的修改并返回对话。
 - **AI 交流语言** — `settings.json` 的 `CommunicationLanguage` 默认为 `ui`（跟随界面），可选 `auto`（跟随用户提问）、`zh-CN`、`zh-TW`、`en`、`ja`、`ko` 或其他受支持语言代码，默认保留代码、命令、路径、标识符和引用日志原文（`PreserveTechnicalText`）。可用 `agent-rally-cli language --json` 查看生效配置，或单次追加 `--language en` 临时指定；直接传入的 `--task` 与已有历史不会自动翻译。
 - 使用 `ask --json` 时，成功结果写入标准输出，包含 `turn_id`、`session_id`、`answer` 和 `saved`。提示及错误写入标准错误流。任务失败时，先查看 `error`，再根据可选的 `error_code` 排查登录状态（`auth`）、额度或限流（`quota`）、模型（`model`）或权限（`denied`）。
@@ -159,7 +158,7 @@ agent-rally-cli ask antigravity --write --task "修改 README.md 的安装步骤
 ### 桌面端会话管理
 
 - 桌面端关闭时，记录仍由 CLI 自动写入；打开查看器时仅读取已有数据库，不会空建文件。
-- 按工作目录、原始对话和协作会话分层展示（缺少来源的旧会话直接列在项目下）。支持创建文件夹、拖拽整理、调整侧栏宽度、切换列表视图，以及按发起方 / 接收方 / 模型 / 任务类型组合筛选和搜索。
+- 侧栏以「文件夹 → 会话」两层结构展示（按工作目录自动归类，原始对话来源收至右侧标题与提示），多轮会话直接显示轮数与非完成状态。支持创建文件夹、拖拽整理、调整侧栏宽度、切换列表视图，以及按发起方 / 接收方 / 模型 / 权限类型（5 档 `Access`）组合筛选和搜索。
 - 右键左侧条目或悬停点击 **···** 可置顶、移动、复制链接或纯 ID、打开工作目录、导出 Markdown、重命名（`F2`）或删除（`Delete`）。删除文件夹保留会话；删除对话或整组对话会删除该范围内的全部本地记录（含筛选隐藏项），并同步清理被调用 AI 的对应原生会话资料（Codex 调用 `codex delete --force`，Antigravity 调用 `agy conversations clean --yes` 并清理 `~/.gemini/antigravity-cli/brain/<uuid>`，Claude Code 按精确 UUID 清理 `~/.claude` 下对应会话文件）；删除卡在「进行中」的记录不会中止运行中的任务，也不会因晚到回复而复活。以上操作均不影响发起方原对话、项目文件及已导出的 Markdown。
 - CLI 支持 `--from` 搭配 `--source-session UUID` 与 `--source-title "原始标题"` 用于本地分组；AgentRally 不会扫描助手的原生聊天数据库。
 
@@ -212,18 +211,21 @@ if ($LASTEXITCODE -eq 0 -and $first.saved) {
 
 ## 从源码构建
 
-需要 Windows、**.NET 8 SDK** 和 **PowerShell 7**（测试使用临时目录与模拟助手）；Linux 与 macOS 可单独构建 `Cli` 项目。
+AgentRally 使用 **.NET 8 SDK** 与 Avalonia。以下命令适用于 **PowerShell 7**。自动测试使用临时目录与模拟助手，最后一条命令启动本机桌面程序。
 
 ```powershell
 dotnet build AgentRally.sln -c Release
-dotnet run --project Checks -c Release -- --cli .\Cli\bin\Release\net8.0\agent-rally-cli.exe
+$cli = if ($IsWindows) { "./Cli/bin/Release/net8.0/agent-rally-cli.exe" } else { "./Cli/bin/Release/net8.0/agent-rally-cli" }
+dotnet run --project Checks -c Release -- --cli $cli
 dotnet run --project Checks -c Release -- --en
-dotnet run --project Smoke -c Release -- .\Cli\bin\Release\net8.0\agent-rally-cli.exe
-./publish.ps1
+dotnet run --project Smoke -c Release -- $cli
+dotnet run --project Desktop -c Release
 ```
 
-- `./publish.ps1` 默认更新 `dist/AgentRally-win-x64`、ZIP 压缩包与 `.sha256` 校验文件（仅生成压缩包可用 `./publish.ps1 -ZipOnly`）。
-- GitHub Actions 在 Windows / macOS / Linux 三端运行 CLI 测试，并在 Windows 上构建与校验便携包；可通过 `Get-FileHash ./dist/AgentRally-win-x64.zip -Algorithm SHA256` 核对校验值。
+- `./publish.ps1 -Rid win-x64` 生成便携目录、ZIP 和 SHA-256 校验文件。可用 `-ZipOnly` 跳过便携目录。脚本也接受 `win-arm64`、`osx-arm64`、`osx-x64`、`linux-x64` 和 `linux-arm64`。
+- GitHub Actions 配置了 Windows x64、macOS ARM64、Linux x64 的编译、无界面测试、打包和解压后 CLI 验证。macOS 与 Linux 桌面仍待实机验收。
+- Linux 解压后可直接运行 `./AgentRally`。可选运行 `sh install-desktop.sh` 注册当前用户的应用菜单入口，移动目录后重新运行。未通过 `gdbus` 检测到托盘服务时，窗口保留在任务栏。
+- 开发新适配器请参考[助手扩展指南](docs/agent-adapters.md)。
 
 ---
 

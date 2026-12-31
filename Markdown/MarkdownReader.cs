@@ -17,6 +17,7 @@ public static class MarkdownReader
         .DisableHtml()
         .UsePipeTables()
         .UseEmphasisExtras(EmphasisExtraOptions.Strikethrough)
+        .UseCjkFriendlyEmphasis()
         .UseAutoLinks()
         .Build();
 

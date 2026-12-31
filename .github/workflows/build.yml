@@ -8,57 +8,78 @@ permissions:
   contents: read
 
 jobs:
-  cli:
+  cross-platform:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.x
-      - run: dotnet build Cli -c Release
-      - name: Exercise all adapters without accounts
-        shell: pwsh
-        run: |
-          $exe = if ($IsWindows) { 'agent-rally-cli.exe' } else { 'agent-rally-cli' }
-          dotnet run --project Smoke -c Release -- "Cli/bin/Release/net8.0/$exe"
-
-  windows:
-    needs: cli
-    runs-on: windows-latest
-    timeout-minutes: 25
+        include:
+          - os: windows-latest
+            rid: win-x64
+            cli: agent-rally-cli.exe
+          - os: macos-latest
+            rid: osx-arm64
+            cli: agent-rally-cli
+          - os: ubuntu-latest
+            rid: linux-x64
+            cli: agent-rally-cli
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
       - run: dotnet build AgentRally.sln -c Release
-      - run: dotnet run --project Checks -c Release --no-build
-      - run: dotnet run --project Checks -c Release --no-build -- --en
-      - name: Package and test extracted executables
+      - name: Run Chinese core and Avalonia Headless UI checks
+        run: dotnet run --project Checks -c Release --no-build
+      - name: Run English core and Avalonia Headless UI checks
+        run: dotnet run --project Checks -c Release --no-build -- --en
+      - name: Exercise all adapters without accounts
         shell: pwsh
         run: |
-          ./publish.ps1
-          $expected = (Get-Content dist/AgentRally-win-x64.zip.sha256 -Raw).Split(' ')[0]
-          if ((Get-FileHash dist/AgentRally-win-x64.zip -Algorithm SHA256).Hash -ne $expected) { throw 'Package checksum mismatch' }
-          Expand-Archive dist/AgentRally-win-x64.zip -DestinationPath .local/extracted
-          if ((Get-FileHash LICENSE).Hash -ne (Get-FileHash .local/extracted/LICENSE).Hash) { throw 'Project license mismatch' }
-          foreach ($file in Get-ChildItem .local/extracted -File -Recurse) {
-            $relative = [IO.Path]::GetRelativePath((Resolve-Path .local/extracted).Path, $file.FullName)
-            $copy = Join-Path dist/AgentRally-win-x64 $relative
+          dotnet run --project Smoke -c Release --no-build -- "Cli/bin/Release/net8.0/${{ matrix.cli }}"
+      - name: Package and verify bundle
+        shell: pwsh
+        run: |
+          ./publish.ps1 -Rid ${{ matrix.rid }}
+          $zip = "dist/AgentRally-${{ matrix.rid }}.zip"
+          $expected = (Get-Content "$zip.sha256" -Raw).Split(' ')[0]
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Package checksum mismatch' }
+          $root = ".local/extracted"
+          if ($IsWindows) {
+            Expand-Archive $zip -DestinationPath $root
+          } else {
+            unzip -q $zip -d $root
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $bin = if ($IsMacOS) { "$root/AgentRally.app/Contents/MacOS" } else { $root }
+          if ((Get-FileHash LICENSE).Hash -ne (Get-FileHash "$bin/LICENSE").Hash) { throw 'Project license mismatch' }
+          foreach ($file in Get-ChildItem $root -File -Recurse) {
+            $relative = [IO.Path]::GetRelativePath((Resolve-Path $root).Path, $file.FullName)
+            $copy = Join-Path "dist/AgentRally-${{ matrix.rid }}" $relative
             if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) { throw "Portable copy mismatch: $relative" }
           }
-          dotnet run --project Checks -c Release --no-build -- --cli .local/extracted/agent-rally-cli.exe
+          $cli = "$bin/${{ matrix.cli }}"
+          if (!$IsWindows) {
+            foreach ($exe in @($cli, "$bin/AgentRally")) {
+              & /usr/bin/test -x $exe
+              if ($LASTEXITCODE) { throw "Not executable: $exe" }
+            }
+          }
+          if ($IsLinux) {
+            $env:XDG_DATA_HOME = Join-Path $PWD '.local/desktop test'
+            sh "$bin/install-desktop.sh"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $expectedExec = 'Exec="' + (Resolve-Path "$bin/AgentRally").Path + '"'
+            if ((Get-Content "$env:XDG_DATA_HOME/applications/AgentRally.desktop") -notcontains $expectedExec) { throw 'Desktop entry mismatch' }
+          }
+          dotnet run --project Checks -c Release --no-build -- --cli $cli
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet run --project Smoke -c Release --no-build -- .local/extracted/agent-rally-cli.exe
+          dotnet run --project Smoke -c Release --no-build -- $cli
       - uses: actions/upload-artifact@v4
         with:
-          name: AgentRally-win-x64
+          name: AgentRally-${{ matrix.rid }}
           path: |
-            dist/AgentRally-win-x64.zip
-            dist/AgentRally-win-x64.zip.sha256
+            dist/AgentRally-${{ matrix.rid }}.zip
+            dist/AgentRally-${{ matrix.rid }}.zip.sha256
           if-no-files-found: error

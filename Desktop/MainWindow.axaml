@@ -1,0 +1,237 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Desktop"
+        x:Class="Desktop.MainWindow"
+        Title="AgentRally"
+        Width="1120" Height="750"
+        MinWidth="860" MinHeight="560"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Page}"
+        Foreground="{DynamicResource Ink}"
+        FontSize="14">
+  <Window.Styles>
+    <Style Selector="Path.icon">
+      <Setter Property="StrokeThickness" Value="1.75" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+      <Setter Property="StrokeJoin" Value="Round" />
+    </Style>
+    <Style Selector="Path.icon-dots">
+      <Setter Property="StrokeThickness" Value="2.6" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+    </Style>
+    <Style Selector="ListBox#Threads ListBoxItem">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0,1" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="ListBox#Threads ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Hover}" />
+    </Style>
+    <Style Selector="ListBox#Threads ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Selected}" />
+    </Style>
+    <Style Selector="ListBox#Threads ListBoxItem Button.row-more">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="ListBox#Threads ListBoxItem:pointerover Button.row-more">
+      <Setter Property="IsVisible" Value="True" />
+    </Style>
+    <Style Selector="ListBox#Threads ListBoxItem:pointerover TextBlock.row-count">
+      <Setter Property="Opacity" Value="0" />
+    </Style>
+  </Window.Styles>
+
+  <Grid x:Name="RootGrid" Background="{DynamicResource Page}">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="308" MinWidth="235" MaxWidth="460" />
+      <ColumnDefinition Width="5" />
+      <ColumnDefinition Width="*" MinWidth="400" />
+    </Grid.ColumnDefinitions>
+
+    <!-- Sidebar -->
+    <Border Grid.Column="0" Background="{DynamicResource Side}" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource Line}">
+      <DockPanel x:Name="Library" Margin="10,10,10,12">
+        <DockPanel DockPanel.Dock="Top" Margin="9,4,0,12">
+          <Button x:Name="SwitchView" Classes="subtle" DockPanel.Dock="Right" Click="ToggleView" Padding="6">
+            <Grid Width="17" Height="17">
+              <Viewbox x:Name="ListGlyph" Width="17" Height="17">
+                <Canvas Width="24" Height="24">
+                  <Path Classes="icon" Stroke="{DynamicResource Ink}" Data="{x:Static local:UiIcons.ListGeo}" />
+                </Canvas>
+              </Viewbox>
+              <Viewbox x:Name="FolderGlyph" Width="17" Height="17" IsVisible="False">
+                <Canvas Width="24" Height="24">
+                  <Path Classes="icon" Stroke="{DynamicResource Ink}" Data="{x:Static local:UiIcons.FolderGeo}" />
+                </Canvas>
+              </Viewbox>
+            </Grid>
+          </Button>
+          <Button x:Name="AddFolder" Classes="subtle" DockPanel.Dock="Right" Click="NewFolder" Padding="6">
+            <Viewbox Width="17" Height="17">
+              <Canvas Width="24" Height="24">
+                <Path Classes="icon" Stroke="{DynamicResource Ink}" Data="{x:Static local:UiIcons.FolderAddGeo}" />
+              </Canvas>
+            </Viewbox>
+          </Button>
+          <TextBlock x:Name="Workspace" VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" />
+        </DockPanel>
+
+        <Border DockPanel.Dock="Top" Background="{DynamicResource Field}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="8,4">
+          <DockPanel>
+            <Viewbox DockPanel.Dock="Left" Width="15" Height="15" Margin="2,0,8,0" VerticalAlignment="Center">
+              <Canvas Width="24" Height="24">
+                <Path Classes="icon" Stroke="{DynamicResource Muted}" Data="{x:Static local:UiIcons.SearchGeo}" />
+              </Canvas>
+            </Viewbox>
+            <TextBox x:Name="Search" Background="Transparent" BorderThickness="0" Padding="0,3"
+                     Foreground="{DynamicResource Ink}" VerticalContentAlignment="Center" />
+          </DockPanel>
+        </Border>
+
+        <DockPanel DockPanel.Dock="Top" Margin="9,8,0,6">
+          <Button x:Name="Filters" Classes="subtle" DockPanel.Dock="Right" Click="ChooseFilter" Padding="6,3" FontSize="12" Foreground="{DynamicResource Ink}" />
+          <TextBlock x:Name="Count" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" FontSize="12" />
+        </DockPanel>
+
+        <StackPanel DockPanel.Dock="Bottom" Spacing="2">
+          <TextBlock x:Name="Status" Margin="9,8" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Muted}" />
+          <Button x:Name="PreferencesButton" Classes="subtle" Click="OpenSettings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="9,7">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <Viewbox Width="16" Height="16">
+                <Canvas Width="24" Height="24">
+                  <Path Classes="icon" Stroke="{DynamicResource Ink}" Data="{x:Static local:UiIcons.SettingsGeo}" />
+                </Canvas>
+              </Viewbox>
+              <TextBlock x:Name="SettingsLabel" Foreground="{DynamicResource Ink}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+
+        <ListBox x:Name="Threads"
+                 Foreground="{DynamicResource Ink}"
+                 Background="Transparent"
+                 BorderThickness="0"
+                 SelectionChanged="SelectThread"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 DragDrop.AllowDrop="True">
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <Border Padding="6,6" Background="Transparent" ToolTip.Tip="{Binding Tip}">
+                <Grid Margin="{Binding IndentPixels, Converter={x:Static local:IndentPixelsConverter.Instance}}"
+                      Background="Transparent">
+                <!-- Category / Folder row -->
+                <DockPanel Height="24"
+                           IsVisible="{Binding Kind, Converter={x:Static local:RowIsSessionConverter.Instance}, ConverterParameter=invert}">
+                  <TextBlock Text="{Binding Arrow}" Width="15" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" />
+                  <Viewbox Width="15" Height="15" Margin="0,0,7,0" VerticalAlignment="Center">
+                    <Canvas Width="24" Height="24">
+                      <Path Classes="icon" Stroke="{DynamicResource Muted}" Data="{Binding Icon, Converter={x:Static local:RowIconConverter.Instance}}" />
+                    </Canvas>
+                  </Viewbox>
+                  <TextBlock Classes="row-count" DockPanel.Dock="Right" Text="{Binding Count}" Margin="6,0,6,0" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Muted}" />
+                  <TextBlock Text="{Binding Title}" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis" />
+                </DockPanel>
+
+                <!-- Session leaf row -->
+                <StackPanel Margin="6,0,4,0"
+                            IsVisible="{Binding Kind, Converter={x:Static local:RowIsSessionConverter.Instance}}">
+                  <TextBlock Text="{Binding Title}" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis" Margin="0,0,26,0" />
+                  <DockPanel Margin="0,3,0,0">
+                    <TextBlock Text="{Binding Item.Time}" DockPanel.Dock="Right" Margin="5,0,0,0" FontSize="11" Foreground="{DynamicResource Muted}" />
+                    <TextBlock Text="{Binding Meta}" TextTrimming="CharacterEllipsis" FontSize="11" Foreground="{DynamicResource Muted}" />
+                  </DockPanel>
+                </StackPanel>
+
+                <!-- Overflow actions button -->
+                <Button Classes="subtle row-more"
+                        HorizontalAlignment="Right" VerticalAlignment="Top"
+                        Width="24" Height="22" Padding="0"
+                        Click="RowActions">
+                  <Viewbox Width="15" Height="15">
+                    <Canvas Width="24" Height="24">
+                      <Path Classes="icon-dots" Stroke="{DynamicResource Ink}" Data="{x:Static local:UiIcons.MoreGeo}" />
+                    </Canvas>
+                  </Viewbox>
+                </Button>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+    </Border>
+
+    <GridSplitter Grid.Column="1" Width="5" Background="Transparent" ResizeDirection="Columns" DragCompleted="ResizeSidebar" />
+
+    <!-- Conversation Viewer -->
+    <DockPanel Grid.Column="2" Background="{DynamicResource Page}">
+      <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="22,12">
+        <DockPanel>
+          <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Spacing="4" VerticalAlignment="Center">
+            <Button x:Name="Copy" Classes="subtle" Click="CopyId" Padding="7">
+              <Viewbox Width="16" Height="16">
+                <Canvas Width="24" Height="24">
+                  <Path Classes="icon" Stroke="{DynamicResource Ink}" Data="{x:Static local:UiIcons.CopyGeo}" />
+                </Canvas>
+              </Viewbox>
+            </Button>
+            <Button x:Name="RefreshButton" Classes="subtle" Click="Refresh" Padding="7">
+              <Viewbox Width="16" Height="16">
+                <Canvas Width="24" Height="24">
+                  <Path Classes="icon" Stroke="{DynamicResource Ink}" Data="{x:Static local:UiIcons.SyncGeo}" />
+                </Canvas>
+              </Viewbox>
+            </Button>
+          </StackPanel>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="Heading" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Ink}" />
+            <TextBlock x:Name="Sub" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+        </DockPanel>
+      </Border>
+      <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto">
+        <StackPanel x:Name="Body" Margin="38,22,38,34" MaxWidth="780" />
+      </ScrollViewer>
+    </DockPanel>
+
+    <!-- Settings / Guide Overlay -->
+    <Grid Grid.Column="0" Grid.ColumnSpan="3" Background="{DynamicResource Page}" IsVisible="False" x:Name="Options">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="218" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+      <Border Grid.Column="0" Background="{DynamicResource Side}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
+        <DockPanel Margin="12,16">
+          <Button x:Name="BackButton" Classes="subtle" DockPanel.Dock="Top" Click="BackOrSkip" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,0,0,20" Padding="10,8">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <Viewbox Width="16" Height="16">
+                <Canvas Width="24" Height="24">
+                  <Path Classes="icon" Stroke="{DynamicResource Ink}" Data="{x:Static local:UiIcons.ArrowLeftGeo}" />
+                </Canvas>
+              </Viewbox>
+              <TextBlock x:Name="Back" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <TextBlock x:Name="VersionLabel" DockPanel.Dock="Bottom" Margin="10" FontSize="12" Foreground="{DynamicResource Muted}" />
+          <StackPanel x:Name="Sections" Spacing="2" />
+        </DockPanel>
+      </Border>
+      <DockPanel Grid.Column="1">
+        <Border DockPanel.Dock="Bottom" Padding="24,14" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
+          <DockPanel>
+            <Button x:Name="SaveButton" Classes="primary" DockPanel.Dock="Right" Click="SaveSettings" MinWidth="88" Height="36" HorizontalContentAlignment="Center" />
+            <Button x:Name="CancelButton" Classes="control" DockPanel.Dock="Right" Click="CancelSettings" MinWidth="88" Height="36" Margin="0,0,12,0" HorizontalContentAlignment="Center" />
+            <TextBlock x:Name="SavedText" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{DynamicResource Success}" Margin="0,0,12,0" />
+            <Button x:Name="ResetButton" Classes="subtle" DockPanel.Dock="Left" Click="ResetSettings" Foreground="{DynamicResource Muted}" />
+            <TextBlock x:Name="ErrorText" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource Warning}" Margin="8,0" />
+          </DockPanel>
+        </Border>
+        <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="Form" MaxWidth="820" Margin="36,23" />
+        </ScrollViewer>
+      </DockPanel>
+    </Grid>
+  </Grid>
+</Window>

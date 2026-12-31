@@ -1,21 +1,20 @@
 using AgentRally.Core;
 using AgentRally.Markdown;
-using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Controls;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Threading;
-using Ui = Wpf.Ui.Controls;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 namespace Desktop;
 
-public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
+public partial class MainWindow : Window
 {
-    // WPF otherwise upscales the first (16px) ICO entry in the title bar.
-    static readonly BitmapFrame AppIcon = new IconBitmapDecoder(
-        new Uri("pack://application:,,,/AgentRally;component/app.ico"),
-        BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames.MaxBy(f => f.PixelWidth)!;
     readonly WorkspaceViewModel vm;
     Preferences current => vm.Saved;
     Preferences draft
@@ -27,8 +26,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             ClearSavedFeedback();
         }
     }
+
     Turn? activeSession;
     string? renderedGroup;
+    Turn? renderedSession;
+    ConversationTree? displayedTree;
+    bool displayedFiltered;
     readonly List<Turn> loadedTurns = [];
     int loadedSessionTotal;
     bool hasMoreOlder;
@@ -36,10 +39,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     string? olderCursorKey;
     bool loadingOlder;
     CancellationTokenSource? renderCts;
-    readonly Dictionary<string, FrameworkElement> turnAnchors = new(StringComparer.Ordinal);
+    readonly Dictionary<string, Control> turnAnchors = new(StringComparer.Ordinal);
     readonly List<DeferredAnswer> deferredAnswers = [];
     Button? loadOlderButton;
     bool buildingTree;
+    double lastScrollOffset;
 
     sealed class DeferredAnswer(Border container, Turn row, string projectRoot)
     {
@@ -57,6 +61,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     internal Func<string, bool>? ClipboardWriter { get; set; }
     internal Func<string, MdDocument>? MarkdownParser { get; set; }
     internal TimeSpan? CopyFeedbackDuration { get; set; }
+    internal Func<string, string, bool, Task<bool>>? ConfirmHandler { get; set; }
+    internal Func<string, string, Task<string?>>? InputHandler { get; set; }
+    internal Func<string, string, Task>? AlertHandler { get; set; }
+
     bool Chinese => draft.InterfaceLanguage() == "zh-CN";
     string L(string zh, string en) => Chinese ? zh : en;
     string State(string value) => Chinese ? value : value switch
@@ -77,41 +85,61 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         "workspace-write" => L("工作区修改", "Workspace edit"),
         _ => L("只读复核", "Read only")
     };
+
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
+
     public MainWindow() : this(new WorkspaceViewModel()) => EnableTray();
+
     public MainWindow(WorkspaceViewModel model)
     {
         vm = model;
         InitializeComponent();
+        Icon = UiIcons.AppWindowIcon();
         savedTimer.Tick += (_, _) => ClearSavedFeedback();
-        RowMenu.Closed += RowMenuClosed;
         Scroll.ScrollChanged += OnScrollChanged;
+        KeyDown += OnWindowKeyDown;
+        AttachSidebarHandlers();
+
         VersionLabel.Text = "AgentRally    " + App.ReleaseVersion.ToString(3);
-        Icon = AppIcon;
         var warning = vm.Load();
         DataContext = vm;
-        Search.SetBinding(TextBox.TextProperty, new System.Windows.Data.Binding(nameof(vm.Query)) { Source = vm, UpdateSourceTrigger = System.Windows.Data.UpdateSourceTrigger.PropertyChanged });
+
+        Search.TextChanged += (_, _) =>
+        {
+            var text = Search.Text ?? "";
+            if (vm.Query != text) vm.Query = text;
+        };
+
         vm.DataInvalidated += () => ParseCache.Clear();
         vm.Filtered += Populate;
+        vm.SearchFailed += ex => Status.Text = L("搜索失败 · ", "Search failed · ") + ex.Message;
         ApplyAppearance();
         Configure();
-        Microsoft.Win32.SystemEvents.UserPreferenceChanged += SystemChanged;
+
+        if (Application.Current != null)
+            Application.Current.ActualThemeVariantChanged += OnSystemThemeChanged;
+
         Closed += (_, _) =>
         {
+            vm.CancelSearch();
             CancelRender();
             CancelProbes();
             timer.Stop();
             savedTimer.Stop();
-            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemChanged;
+            CleanupTray();
+            if (Application.Current != null)
+                Application.Current.ActualThemeVariantChanged -= OnSystemThemeChanged;
         };
+
         timer.Tick += (_, _) => Reload(false);
         if (warning == null && current.NeedsSetup()) ShowOptions(GuideStart);
         else Reload(true);
+
         if (warning != null)
         {
             timer.Stop();
             Status.Text = L("配置读取失败，请打开设置检查或恢复默认。", "Settings could not be loaded. Open Settings to check or reset.");
-            Status.ToolTip = warning;
+            ToolTip.SetTip(Status, warning);
         }
     }
 
@@ -126,13 +154,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         Filters.Content = L("筛选 ▾", "Filter ▾");
         Workspace.Text = L("协作记录", "Conversations");
-        Hint.Text = L("搜索对话、助手或模型", "Search chats or models");
-        SkillsLabel.Text = L("技能管理", "Manage skills");
+        Search.Watermark = L("搜索对话、助手或模型", "Search chats or models");
         SettingsLabel.Text = L("设置", "Settings");
-        PreferencesButton.ToolTip = SettingsLabel.Text + "  Ctrl+,";
-        Copy.ToolTip = L("复制对话链接", "Copy conversation link");
-        AddFolder.ToolTip = L("新建文件夹", "New folder");
-        RefreshButton.ToolTip = L("刷新", "Refresh");
+        ToolTip.SetTip(PreferencesButton, SettingsLabel.Text + "  " + ShortcutLabel(","));
+        ToolTip.SetTip(Copy, L("复制对话链接", "Copy conversation link"));
+        ToolTip.SetTip(AddFolder, L("新建文件夹", "New folder"));
+        ToolTip.SetTip(RefreshButton, L("刷新", "Refresh"));
+        UpdateTrayLabels();
         timer.Stop();
         if (current.RefreshSeconds > 0)
         {
@@ -148,7 +176,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (force) vm.Refresh();
             else if (!await vm.PollAsync()) return false;
             Status.Text = current.AutoSave ? L("自动记录开启 · 本机明文", "History on · Local plaintext") : L("自动记录已关闭", "History off");
-            Status.ToolTip = current.RefreshSeconds == 0 ? L("仅本机  ·  手动刷新", "Local  ·  Manual refresh") : L($"仅本机  ·  每 {current.RefreshSeconds} 秒刷新", $"Local  ·  Refresh every {current.RefreshSeconds}s");
+            ToolTip.SetTip(Status, current.RefreshSeconds == 0
+                ? L("仅本机  ·  手动刷新", "Local  ·  Manual refresh")
+                : L($"仅本机  ·  每 {current.RefreshSeconds} 秒刷新", $"Local  ·  Refresh every {current.RefreshSeconds}s"));
             return true;
         }
         catch (Exception ex) { Status.Text = L("读取失败 · ", "Read failed · ") + ex.Message; return false; }
@@ -156,17 +186,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     async void Reload(bool force) => await ReloadAsync(force);
 
-    static Wpf.Ui.Controls.SymbolIcon CheckMarkIcon(bool visible) => new()
+    void Refresh(object? sender, RoutedEventArgs e)
     {
-        Symbol = Wpf.Ui.Controls.SymbolRegular.Checkmark16,
-        FontSize = 14,
-        Visibility = visible ? Visibility.Visible : Visibility.Hidden
-    };
+        renderedSession = null;
+        Reload(true);
+    }
 
-    void Refresh(object sender, RoutedEventArgs e) => Reload(true);
-    void ChooseFilter(object sender, RoutedEventArgs e)
+    void ChooseFilter(object? sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu { PlacementTarget = Filters, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var menu = new ContextMenu();
         void Group(string title, IEnumerable<string> options, string selected, Action<string> change, Func<string, string> label, bool sort = true)
         {
             var group = new MenuItem { Header = title };
@@ -177,15 +205,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 bool active = value == selected;
                 var item = new MenuItem
                 {
-                    Header = value == "" ? L("全部", "All") : label(value),
-                    IsChecked = active,
-                    Icon = CheckMarkIcon(active)
+                    Header = (active ? "✓  " : "     ") + (value == "" ? L("全部", "All") : label(value))
                 };
                 item.Click += (_, _) => change(value);
                 group.Items.Add(item);
             }
             menu.Items.Add(group);
         }
+
         Group(L("发起方", "Sender"), vm.Facets.Senders, vm.Sender,
             s => vm.Limit(s, vm.Recipient, vm.Model, vm.Access), Assistants.Display);
         Group(L("接收方", "Recipient"), vm.Facets.Recipients, vm.Recipient,
@@ -194,33 +221,42 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             s => vm.Limit(vm.Sender, vm.Recipient, s, vm.Access), s => s);
         Group(L("任务类型", "Access"), ["read-only", "file-edit", "workspace-write", "sandbox-shell", "full-access"], vm.Access,
             s => vm.Limit(vm.Sender, vm.Recipient, vm.Model, s), AccessLabel, sort: false);
+
+        menu.Items.Add(new Separator());
         var clear = new MenuItem { Header = L("清除筛选", "Clear filters"), IsEnabled = vm.FilterCount > 0 };
         clear.Click += (_, _) => vm.Limit();
         menu.Items.Add(clear);
         Filters.ContextMenu = menu;
-        menu.Opened += (_, _) => Filters.IsHitTestVisible = false;
-        menu.Closed += (_, _) =>
-        {
-            Filters.IsHitTestVisible = true;
-            if (Filters.ContextMenu == menu) Filters.ContextMenu = null;
-        };
-        menu.IsOpen = true;
+        menu.Open(Filters);
     }
 
     void Populate()
     {
-        Hint.Visibility = vm.Query.Length == 0 ? Visibility.Visible : Visibility.Hidden;
         var groups = vm.Sessions;
         Filters.Content = vm.FilterCount == 0 ? L("筛选 ▾", "Filter ▾") : L($"筛选 ({vm.FilterCount}) ▾", $"Filter ({vm.FilterCount}) ▾");
         Count.Text = L($"会话   {groups.Count}", $"Sessions   {groups.Count}");
-        Sidebar.Width = new GridLength(Math.Clamp(vm.Tree.Layout.Width, 235, 460));
+        RootGrid.ColumnDefinitions[0].Width = new GridLength(Math.Clamp(vm.Tree.Layout.Width, 235, 460));
         activeSession = groups.FirstOrDefault(t => t.Group == vm.Tree.Layout.Selected) ??
             groups.FirstOrDefault(t => t.Group == activeSession?.Group) ?? groups.FirstOrDefault();
-        RebuildRows();
+        if (displayedTree != vm.Tree || Filtering || displayedFiltered) RebuildRows();
+        displayedTree = vm.Tree;
+        displayedFiltered = Filtering;
+
+        // Compare the loaded page, including older answers. A summary alone cannot
+        // detect a corrected answer or review without a change to the latest turn.
+        if (activeSession != null && activeSession == renderedSession && string.IsNullOrWhiteSpace(vm.Query) &&
+            loadedSessionTotal == vm.SessionTurnCount(activeSession.Group))
+        {
+            var page = History.ReadExistingSessionPage(current.DataDirectory(), activeSession.Target,
+                activeSession.Session, activeSession.Key, Math.Max(vm.PageSize, loadedTurns.Count));
+            if (page.TotalCount == loadedSessionTotal && loadedTurns.SequenceEqual(page.Turns)) return;
+            Draw(activeSession, page);
+            return;
+        }
         Draw(activeSession);
     }
 
-    void SelectThread(object sender, SelectionChangedEventArgs e)
+    void SelectThread(object? sender, SelectionChangedEventArgs e)
     {
         if (buildingTree || Threads.SelectedItem is not LibraryRow { Item: Turn t }) return;
         activeSession = t;
@@ -228,33 +264,83 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         PersistLayout();
         Draw(t);
     }
-    static Brush ColorOf(string value) => (Brush)new BrushConverter().ConvertFromString(value)!;
 
     TextBlock CreateLabel(string text, string color = "Muted", int size = 13) => new()
     {
         Text = text,
         Foreground = Paint(color),
         FontSize = size,
-        FontWeight = FontWeights.Medium,
+        FontWeight = FontWeight.Medium,
         TextWrapping = TextWrapping.Wrap,
-        Margin = new(0, 8, 0, 10)
+        Margin = new Thickness(0, 8, 0, 10)
     };
 
     void Label(string text, string color = "Muted", int size = 13) => Body.Children.Add(CreateLabel(text, color, size));
 
+    Control AssistantIcon(string id, double size = 18, string monoBrush = "Ink") =>
+        UiIcons.AssistantIcon(id, size, Paint, monoBrush);
+
+    StackPanel AssistantLabel(string id, string text, int fontSize = 15, string brush = "Ink", bool bold = false, double iconSize = 18)
+    {
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 7
+        };
+        panel.Children.Add(AssistantIcon(id, iconSize, brush));
+        panel.Children.Add(new TextBlock
+        {
+            Text = text,
+            FontSize = fontSize,
+            Foreground = Paint(brush),
+            FontWeight = bold ? FontWeight.SemiBold : FontWeight.Normal,
+            TextWrapping = TextWrapping.NoWrap,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        return panel;
+    }
+
+    StackPanel RouteLabel(string sourceId, string sourceName, string targetId, string targetName)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        panel.Children.Add(AssistantLabel(sourceId, sourceName, 15, "Ink", true, 16));
+        panel.Children.Add(new TextBlock
+        {
+            Text = "  →  ",
+            FontSize = 15,
+            Foreground = Paint("Muted"),
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        panel.Children.Add(AssistantLabel(targetId, targetName, 15, "Ink", true, 16));
+        return panel;
+    }
+
     bool CopyMarkdownText(string text)
     {
         if (ClipboardWriter != null) return ClipboardWriter(text);
+        if (string.IsNullOrEmpty(text)) return false;
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard == null)
+        {
+            Status.Text = L("剪贴板不可用", "Clipboard unavailable");
+            return false;
+        }
+        _ = SetClipboardTextAsync(clipboard, text);
+        Status.Text = L("已复制到剪贴板", "Copied to clipboard");
+        return true;
+    }
+
+    async Task SetClipboardTextAsync(Avalonia.Input.Platform.IClipboard clipboard, string text)
+    {
         try
         {
-            Clipboard.SetText(text);
-            Status.Text = L("已复制到剪贴板", "Copied to clipboard");
-            return true;
+            await clipboard.SetTextAsync(text);
         }
-        catch
+        catch (Exception ex)
         {
-            Status.Text = L("剪贴板忙，请重试", "Clipboard busy. Try again.");
-            return false;
+            Status.Text = L("复制失败 · ", "Copy failed · ") + ex.Message;
         }
     }
 
@@ -282,7 +368,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ProjectRoot: projectRoot,
         OpenFileDirectory: path => OpenMarkdownFileDirectory(path, projectRoot));
 
-    FrameworkElement BuildAnswerHeader(Turn row, string name, bool includeCopy)
+    Control BuildAnswerHeader(Turn row, string name, bool includeCopy)
     {
         var left = new StackPanel
         {
@@ -309,18 +395,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             var copyLabel = L("复制", "Copy");
             var copiedLabel = L("已复制", "Copied");
-            var copyButton = new Ui.Button
+            var copyButton = new Button
             {
                 Tag = "CopyAnswerButton",
                 Content = copyLabel,
-                Appearance = Ui.ControlAppearance.Transparent,
-                BorderThickness = new Thickness(0),
-                Padding = new Thickness(8, 2, 8, 2),
+                Padding = new Thickness(8, 2),
                 FontFamily = FontFamily,
                 FontSize = 12,
                 Foreground = Paint("Muted"),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            copyButton.Classes.Add("subtle");
             AutomationProperties.SetName(copyButton, L("复制回答", "Copy answer"));
 
             var feedbackTimer = new DispatcherTimer
@@ -333,7 +418,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 copyButton.Content = copyLabel;
                 copyButton.Foreground = Paint("Muted");
             };
-            copyButton.Unloaded += (_, _) => feedbackTimer.Stop();
+            copyButton.DetachedFromVisualTree += (_, _) => feedbackTimer.Stop();
             copyButton.Click += (_, _) =>
             {
                 if (CopyMarkdownText(row.Answer))
@@ -357,10 +442,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         var button = new Button
         {
-            Content = L("停止任务", "Stop task"), HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 5, 0, 5), IsEnabled = !stopping.Contains(key),
-            ToolTip = L("停止本轮执行或回审，保留已写入的文件。", "Stop this turn or review. Keep existing edits.")
+            Content = L("停止任务", "Stop task"),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 5, 0, 5),
+            IsEnabled = !stopping.Contains(key)
         };
+        button.Classes.Add("control");
+        ToolTip.SetTip(button, L("停止本轮执行或回审，保留已写入的文件。", "Stop this turn or review. Keep existing edits."));
         button.Click += async (_, _) =>
         {
             if (!stopping.Add(key)) return;
@@ -368,16 +456,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             try
             {
                 var accepted = await TaskStop.Request(key);
-                if (!button.IsLoaded) return;
+                if (!button.IsAttachedToVisualTree()) return;
                 button.Content = accepted ? L("正在停止…", "Stopping…") : L("未连接，重试停止", "Unavailable. Retry stop");
                 button.IsEnabled = !accepted;
                 if (accepted)
                 {
-                    // Manual-refresh profiles also need the final history update after cleanup.
-                    for (int i = 0; i < 10 && button.IsLoaded; i++)
+                    for (int i = 0; i < 10 && button.IsAttachedToVisualTree(); i++)
                     {
                         await Task.Delay(300);
-                        if (!button.IsLoaded) break;
+                        if (!button.IsAttachedToVisualTree()) break;
                         await ReloadAsync(false);
                         if (!loadedTurns.Any(t => t.Key == key && t.State == "进行中")) break;
                     }
@@ -389,36 +476,44 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         return button;
     }
 
-    List<UIElement> BuildTurnElements(Turn row, bool deferAnswer, int turnNumber = 1, bool showTurnNumber = false)
+    List<Control> BuildTurnElements(Turn row, bool deferAnswer, int turnNumber = 1, bool showTurnNumber = false)
     {
-        var elements = new List<UIElement>(7);
+        var elements = new List<Control>(7);
         if (showTurnNumber && turnNumber > 1)
-            elements.Add(new System.Windows.Shapes.Rectangle
+            elements.Add(new Border
             {
                 Height = 1,
-                Fill = Paint("Line"),
-                Margin = new(0, 4, 0, 14),
-                SnapsToDevicePixels = true
+                Background = Paint("Line"),
+                Margin = new Thickness(0, 4, 0, 14)
             });
+
         if (row.ReviewState.Length > 0)
         {
             var reviewText = L("回审 · ", "Review · ") + (row.Reviewer == "" ? "" : Assistants.Display(row.Reviewer) + " · ") +
                 (row.ReviewState switch { "completed" => L("已完成", "Completed"), "failed" => L("失败", "Failed"), _ => L("未执行", "Skipped") });
             if (row.Reviewer.Length > 0)
             {
-                var reviewRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 6, 0, 2) };
-                var icon = AssistantIcon(row.Reviewer, 14, "Muted");
-                if (icon is FrameworkElement fe) fe.Margin = new(0, 0, 6, 0);
-                reviewRow.Children.Add(icon);
+                var reviewRow = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Spacing = 6,
+                    Margin = new Thickness(0, 6, 0, 2)
+                };
+                reviewRow.Children.Add(AssistantIcon(row.Reviewer, 14, "Muted"));
                 reviewRow.Children.Add(new TextBlock
                 {
-                    Text = reviewText, Foreground = Paint("Muted"), FontSize = 12,
-                    FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center
+                    Text = reviewText,
+                    Foreground = Paint("Muted"),
+                    FontSize = 12,
+                    FontWeight = FontWeight.Medium,
+                    VerticalAlignment = VerticalAlignment.Center
                 });
                 elements.Add(reviewRow);
             }
             else elements.Add(CreateLabel(reviewText));
         }
+
         var access = row.Access switch
         {
             "sandbox-shell" => L("文件编辑及沙箱命令", "File edits and sandbox commands"),
@@ -427,38 +522,43 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             "workspace-write" => L("工作区修改", "Workspace edit"),
             _ => L("只读复核", "Read only")
         };
+
         var metaParts = new List<string>(4);
         if (showTurnNumber) metaParts.Add(L($"第 {turnNumber} 轮", $"Turn {turnNumber}"));
         metaParts.Add(row.Time);
         metaParts.Add(State(row.State));
         metaParts.Add(access);
+
         var metaText = new TextBlock
         {
             Text = string.Join("  ·  ", metaParts),
             Foreground = Paint("Muted"),
             FontSize = 12,
-            FontWeight = FontWeights.Medium,
+            FontWeight = FontWeight.Medium,
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center
         };
-        FrameworkElement senderBadge = row.Source.Length > 0
+
+        Control senderBadge = row.Source.Length > 0
             ? AssistantLabel(row.Source, Assistants.Display(row.Source), 13, "Ink", bold: true, iconSize: 16)
             : new TextBlock
             {
                 Text = L("提问", "Request"),
                 Foreground = Paint("Muted"),
                 FontSize = 12,
-                FontWeight = FontWeights.Medium,
+                FontWeight = FontWeight.Medium,
                 VerticalAlignment = VerticalAlignment.Center
             };
         senderBadge.Margin = new Thickness(12, 0, 4, 0);
         senderBadge.VerticalAlignment = VerticalAlignment.Center;
+
         var metaDock = new DockPanel { Margin = new Thickness(0, 8, 0, 6) };
         DockPanel.SetDock(senderBadge, Dock.Right);
         metaDock.Children.Add(senderBadge);
         metaDock.Children.Add(metaText);
         turnAnchors[row.Key] = metaDock;
         elements.Add(metaDock);
+
         if (row.State == "进行中") elements.Add(CreateStopButton(row.Key));
 
         var options = CreateRenderOptions(row.Folder);
@@ -467,10 +567,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             Child = MarkdownView.CreatePlainText(row.Question, options),
             Background = Paint("Bubble"),
             BorderBrush = Paint("BubbleBorder"),
-            BorderThickness = new(1),
-            CornerRadius = new(17),
-            Padding = new(16, 10, 16, 10),
-            Margin = new(58, 4, 0, 17),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(17),
+            Padding = new Thickness(16, 10),
+            Margin = new Thickness(58, 4, 0, 17),
             HorizontalAlignment = HorizontalAlignment.Right
         });
 
@@ -484,9 +584,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 Child = MarkdownView.CreatePlainText(statusText, options),
                 Background = Brushes.Transparent,
-                CornerRadius = new(17),
-                Padding = new(0),
-                Margin = new(0, 0, 0, 22),
+                Margin = new Thickness(0, 0, 0, 22),
                 HorizontalAlignment = HorizontalAlignment.Stretch
             });
         }
@@ -497,7 +595,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 Tag = "AnswerContent",
                 Background = Brushes.Transparent,
-                Margin = new(0, 0, 0, 22),
+                Margin = new Thickness(0, 0, 0, 22),
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
             if (deferAnswer)
@@ -523,16 +621,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         slot.Container.Child = MarkdownView.Render(slot.Row.Answer, CreateRenderOptions(slot.ProjectRoot)).Element;
     }
 
-    bool IsNearViewport(FrameworkElement element)
+    bool IsNearViewport(Control element)
     {
-        if (!element.IsLoaded || Scroll.ViewportHeight <= 0) return false;
-        try
-        {
-            var top = element.TransformToAncestor(Scroll).Transform(new Point(0, 0)).Y;
-            var bottom = top + element.ActualHeight;
-            return bottom >= -Scroll.ViewportHeight && top <= Scroll.ViewportHeight * 2;
-        }
-        catch (InvalidOperationException) { return false; }
+        if (!element.IsAttachedToVisualTree() || Scroll.Viewport.Height <= 0) return false;
+        var pos = element.TranslatePoint(new Point(0, 0), Scroll);
+        if (pos == null) return false;
+        var top = pos.Value.Y;
+        var bottom = top + element.Bounds.Height;
+        return bottom >= -Scroll.Viewport.Height && top <= Scroll.Viewport.Height * 2;
     }
 
     void MaterializeVisibleAnswers()
@@ -549,7 +645,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     void ScheduleDeferredRendering(CancellationToken token)
     {
         if (deferredAnswers.Count == 0) return;
-        Dispatcher.InvokeAsync(() =>
+        Dispatcher.UIThread.Post(() =>
         {
             if (token.IsCancellationRequested) return;
             DeferredAnswer? next = deferredAnswers.FirstOrDefault(s => !s.Materialized && IsNearViewport(s.Container))
@@ -563,24 +659,27 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     Button CreateLoadOlderButton()
     {
-        var btn = new Ui.Button
+        var btn = new Button
         {
             Tag = "LoadOlderButton",
             Content = L("加载更早记录", "Load older turns"),
-            Appearance = Ui.ControlAppearance.Secondary,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 0, 0, 14),
-            Padding = new Thickness(14, 5, 14, 5),
+            Padding = new Thickness(14, 5),
             FontSize = 12
         };
+        btn.Classes.Add("control");
         btn.Click += (_, _) => LoadOlderTurns();
         return btn;
     }
 
-    void OnScrollChanged(object sender, ScrollChangedEventArgs e)
+    void OnScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
+        var currentOffset = Scroll.Offset.Y;
+        var scrollingUp = currentOffset < lastScrollOffset;
+        lastScrollOffset = currentOffset;
         MaterializeVisibleAnswers();
-        if (e.VerticalChange < 0 && hasMoreOlder && !loadingOlder && Scroll.ScrollableHeight > 0 && Scroll.VerticalOffset <= 60)
+        if (scrollingUp && hasMoreOlder && !loadingOlder && Scroll.ScrollBarMaximum.Y > 0 && currentOffset <= 60)
             LoadOlderTurns();
     }
 
@@ -603,10 +702,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 return false;
             }
 
-            Body.UpdateLayout();
-            Scroll.UpdateLayout();
-            double previousExtent = Scroll.ExtentHeight;
-            double previousOffset = Scroll.VerticalOffset;
+            UpdateLayout();
+            double previousExtent = Scroll.Extent.Height;
+            double previousOffset = Scroll.Offset.Y;
 
             loadedTurns.InsertRange(0, older.Turns);
             hasMoreOlder = older.HasMore;
@@ -628,23 +726,22 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     Body.Children.Insert(insertIndex++, el);
             }
 
-            Body.UpdateLayout();
-            Scroll.UpdateLayout();
-            double delta = Scroll.ExtentHeight - previousExtent;
-            Scroll.ScrollToVerticalOffset(Math.Max(0, previousOffset + delta));
+            UpdateLayout();
+            double delta = Scroll.Extent.Height - previousExtent;
+            Scroll.Offset = new Vector(Scroll.Offset.X, Math.Max(0, previousOffset + delta));
             return true;
         }
         finally { loadingOlder = false; }
     }
 
-    void Draw(Turn? t)
+    void Draw(Turn? t, TurnPage? refreshed = null)
     {
         CancelRender();
-        if (Options.Visibility != Visibility.Visible) CancelProbes();
+        if (!Options.IsVisible) CancelProbes();
 
         bool sameSession = t != null && t.Group == renderedGroup;
-        double oldOffset = Scroll.VerticalOffset;
-        double oldScrollable = Scroll.ScrollableHeight;
+        double oldOffset = Scroll.Offset.Y;
+        double oldScrollable = Scroll.ScrollBarMaximum.Y;
         bool wasNearBottom = sameSession && oldScrollable > 0 && (oldScrollable - oldOffset) <= 48;
 
         Body.Children.Clear();
@@ -652,28 +749,30 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         deferredAnswers.Clear();
         loadOlderButton = null;
 
-        Copy.Visibility = t == null ? Visibility.Collapsed : Visibility.Visible;
+        Copy.IsVisible = t != null;
         Copy.IsEnabled = t?.Session.Length > 0;
         if (t == null)
         {
             renderedGroup = null;
+            renderedSession = null;
             loadedTurns.Clear();
             loadedSessionTotal = 0;
             hasMoreOlder = false;
             olderCursorStarted = null;
             olderCursorKey = null;
-            Scroll.ScrollToTop();
+            Scroll.Offset = new Vector(0, 0);
             Heading.Text = L("AgentRally 使用指南", "Getting started");
-            Sub.ToolTip = null;
+            ToolTip.SetTip(Sub, null);
             Sub.Text = L("AgentRally    /    本地查看器", "AgentRally    /    Local viewer");
             if (vm.TotalTurns > 0) { Label(L("没有匹配的会话，请调整关键词或筛选条件。", "No results. Try another keyword.")); return; }
-            if (Options.Visibility != Visibility.Visible) SetupPanel();
+            if (!Options.IsVisible) SetupPanel();
             return;
         }
 
         string? hitTurnKey = !string.IsNullOrWhiteSpace(vm.Query) && vm.SearchHits.TryGetValue(t.Group, out var hit) ? hit : null;
         TurnPage page;
-        if (hitTurnKey != null && (!sameSession || !loadedTurns.Any(x => x.Key == hitTurnKey)))
+        if (refreshed != null) page = refreshed;
+        else if (hitTurnKey != null && (!sameSession || !loadedTurns.Any(x => x.Key == hitTurnKey)))
         {
             page = vm.LoadSessionToTurn(t, hitTurnKey);
         }
@@ -695,12 +794,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         olderCursorStarted = page.CursorStarted;
         olderCursorKey = page.CursorKey;
         renderedGroup = t.Group;
+        renderedSession = t;
 
         Heading.Text = t.Title;
         var originLabel = vm.Tree.OriginTitle(t);
         var originSuffix = originLabel.Length > 0 && originLabel != t.Title ? $"    ·    {L("来源", "From")}: {originLabel}" : "";
         Sub.Text = $"{t.Route}    ·    {page.TotalCount} {L("轮", page.TotalCount == 1 ? "turn" : "turns")}    ·    {State(t.State)}{originSuffix}";
-        Sub.ToolTip = (originLabel.Length > 0 ? $"{L("来源对话：", "Source chat: ")}{originLabel}\n" : "") + t.Folder + "\n" + t.Session;
+        ToolTip.SetTip(Sub, (originLabel.Length > 0 ? $"{L("来源对话：", "Source chat: ")}{originLabel}\n" : "") + t.Folder + "\n" + t.Session);
 
         if (hasMoreOlder)
         {
@@ -750,20 +850,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         if (hitTurnKey != null && turnAnchors.TryGetValue(hitTurnKey, out var hitElement))
         {
-            Body.UpdateLayout();
-            Scroll.UpdateLayout();
-            hitElement.BringIntoView();
+            Dispatcher.UIThread.Post(() => hitElement.BringIntoView(), DispatcherPriority.Loaded);
         }
         else if (!sameSession)
         {
-            Scroll.ScrollToTop();
+            Scroll.Offset = new Vector(0, 0);
         }
         else
         {
-            Body.UpdateLayout();
-            Scroll.UpdateLayout();
-            if (wasNearBottom) Scroll.ScrollToBottom();
-            else Scroll.ScrollToVerticalOffset(Math.Clamp(oldOffset, 0, Scroll.ScrollableHeight));
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (wasNearBottom) Scroll.Offset = new Vector(Scroll.Offset.X, Scroll.ScrollBarMaximum.Y);
+                else Scroll.Offset = new Vector(Scroll.Offset.X, Math.Clamp(oldOffset, 0, Scroll.ScrollBarMaximum.Y));
+            }, DispatcherPriority.Loaded);
         }
 
         if (deferredAnswers.Count > 0)
@@ -773,9 +872,20 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    void CopyId(object sender, RoutedEventArgs e)
+    void CopyId(object? sender, RoutedEventArgs e)
     {
         if (activeSession != null) CopyText(activeSession.SessionLink);
     }
 
+    Task<bool> ConfirmDialogAsync(string title, string message, bool danger = false) =>
+        ConfirmHandler != null ? ConfirmHandler(title, message, danger)
+            : Dialogs.ConfirmAsync(this, title, message, Chinese, Paint, FontFamily, danger);
+
+    Task<string?> InputDialogAsync(string title, string value) =>
+        InputHandler != null ? InputHandler(title, value)
+            : Dialogs.InputAsync(this, title, value, Chinese, Paint, FontFamily);
+
+    Task AlertDialogAsync(string title, string message) =>
+        AlertHandler != null ? AlertHandler(title, message)
+            : Dialogs.AlertAsync(this, title, message, Chinese, Paint, FontFamily);
 }

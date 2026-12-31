@@ -15,8 +15,8 @@ static class LauncherChecks
         {
             var dir1 = Directory.CreateDirectory(Path.Combine(home, "便携 A")).FullName;
             var dir2 = Directory.CreateDirectory(Path.Combine(home, "B's tools")).FullName;
-            var path1 = Path.Combine(dir1, "agent-rally-cli.exe");
-            var path2 = Path.Combine(dir2, "agent-rally-cli.exe");
+            var path1 = Path.Combine(dir1, SkillLauncher.CliFileName);
+            var path2 = Path.Combine(dir2, SkillLauncher.CliFileName);
             File.Copy(packaged, path1);
             using var source = File.OpenRead(packaged);
             var hash = Convert.ToHexString(SHA256.HashData(source));

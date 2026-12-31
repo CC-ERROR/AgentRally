@@ -31,6 +31,8 @@ public abstract class Assistant(string id, string name, string command, string s
 
     public string Id => id;
     public string Name => name;
+    // Keep installed skill templates stable when the display name changes.
+    internal virtual string SkillProgramName => Name;
     public string Command => command;
     public string EnvKey => "AGENT_RALLY_" + command.ToUpperInvariant();
     public string InstallUrl => installUrl;
@@ -38,9 +40,9 @@ public abstract class Assistant(string id, string name, string command, string s
     public virtual string DeepLinkTemplate => "";
     public virtual string SourceSessionEnvVar => "";
     public virtual SkillInjectionStrategy SkillStrategy => SkillInjectionStrategy.SkillDirectory;
-    public virtual AgentCapabilities Capabilities => FileEditsOnly
-        ? (AgentCapabilities.ReadOnly | AgentCapabilities.FileEdit | (SupportsSandboxShell ? AgentCapabilities.SandboxShell : AgentCapabilities.None) | AgentCapabilities.FullAccess)
-        : (AgentCapabilities.ReadOnly | AgentCapabilities.WorkspaceWrite | AgentCapabilities.FullAccess);
+    // New adapters are read-only until they explicitly declare write capabilities.
+    public virtual AgentCapabilities Capabilities => AgentCapabilities.ReadOnly;
+    public bool SupportsFullAccess => Capabilities.HasFlag(AgentCapabilities.FullAccess);
     public virtual string IconPathData => "";
     public virtual string IconColor => "";
     public virtual DiscoveryProtocol Discovery => DiscoveryProtocol.Manual;
@@ -49,10 +51,13 @@ public abstract class Assistant(string id, string name, string command, string s
     public virtual bool ExplicitInvocationOnly => false;
     public string DefaultRoot(string home) => Path.Combine(home, skills.Replace('/', Path.DirectorySeparatorChar));
     public virtual ProviderSettings Defaults => new() { HostEnabled = CanHost, TargetEnabled = Callable };
-    public virtual bool CanEdit => true;
-    public virtual bool FileEditsOnly => false;
-    public virtual bool SupportsSandboxShell => false;
-    public virtual bool SandboxShellAvailable => SupportsSandboxShell && WindowsShell.Available;
+    public virtual bool CanEdit => (Capabilities & (AgentCapabilities.FileEdit | AgentCapabilities.WorkspaceWrite)) != 0;
+    public bool FileEditsOnly => Capabilities.HasFlag(AgentCapabilities.FileEdit) && !Capabilities.HasFlag(AgentCapabilities.WorkspaceWrite);
+    public bool SupportsSandboxShell => Capabilities.HasFlag(AgentCapabilities.SandboxShell);
+    public virtual bool SandboxShellAvailable => SupportsSandboxShell &&
+        (OperatingSystem.IsWindows() ? WindowsShell.Available : UnixNativeSandboxAvailable());
+
+    protected virtual bool UnixNativeSandboxAvailable() => false;
     public virtual Version? MinimumEditVersion => null;
     public string EditAccessLimit => FileEditsOnly ? "file-edit" : "inherit";
     public string EditMode => FileEditsOnly ? "file-edit" : "workspace-write";
@@ -63,7 +68,7 @@ public abstract class Assistant(string id, string name, string command, string s
         t.Session.Length == 0 && (t.Ephemeral || review || !settings.AutoSave);
     public virtual string ReportedModel(string output) => "";
     public virtual bool SupportsStdin => true;
-    public virtual bool CanHost => true;
+    public virtual bool CanHost => SkillStrategy == SkillInjectionStrategy.SkillDirectory;
     public virtual bool Callable => true;
     public virtual bool CanResume => true;
     public virtual IReadOnlyList<string> EffortLevels => [];
@@ -74,23 +79,15 @@ public abstract class Assistant(string id, string name, string command, string s
         SourceSessionEnvVar.Length == 0 ? null : Environment.GetEnvironmentVariable(SourceSessionEnvVar);
     public virtual IReadOnlyList<string> KeptEnvironmentPrefixes => [];
     public virtual IReadOnlyList<string> KeptEnvironmentVariables => [];
-    public bool ShouldStripEnvironmentVariable(string key)
-    {
-        if (KeptEnvironmentVariables.Any(v => key.Equals(v, StringComparison.OrdinalIgnoreCase)) ||
-            KeptEnvironmentPrefixes.Any(p => key.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
-            return false;
-        return key.StartsWith("ANTHROPIC_", StringComparison.OrdinalIgnoreCase) ||
-               key.StartsWith("CLAUDE_", StringComparison.OrdinalIgnoreCase) ||
-               key.StartsWith("GEMINI_", StringComparison.OrdinalIgnoreCase) ||
-               key.Equals("GOOGLE_API_KEY", StringComparison.OrdinalIgnoreCase) ||
-               key.StartsWith("CODEX_", StringComparison.OrdinalIgnoreCase) ||
-               key.StartsWith("OPENAI_", StringComparison.OrdinalIgnoreCase) ||
-               key.StartsWith("CHATGPT_", StringComparison.OrdinalIgnoreCase);
-    }
+    public bool ShouldStripEnvironmentVariable(string key) =>
+        new AgentEnvironment(this).ShouldStrip(key);
+
+    public virtual bool ValidSourceSession(string id) => ValidSession(id);
+    public virtual StringComparer SessionComparer => StringComparer.Ordinal;
     public virtual bool ValidSession(string id) => Guid.TryParseExact(id, "D", out _) && id.Length == 36;
     public abstract IAgentStreamParser CreateStreamParser();
     public virtual string RenderSkillPromptHint() => FileEditsOnly
-        ? "获准修改时，file-edit 仅允许文件编辑，sandbox-shell 另可使用 mcp__agentrally__shell 运行沙箱命令，full-access 可直接运行命令。\nWhen authorized, if writeMode is file-edit delegate file edits only. If sandbox-shell, allow commands only via mcp__agentrally__shell. Full-access tasks can run native commands.\n"
+        ? "file-edit 仅允许文件编辑，不可运行命令。\nIn file-edit mode, delegate file edits only. Do not run commands.\n"
         : "";
     public abstract void Configure(ProcessStartInfo info, Turn turn, string prompt, Preferences settings, bool review);
     public abstract (string Id, string Answer) Parse(string output);
@@ -192,13 +189,17 @@ public abstract class Assistant(string id, string name, string command, string s
     }
 }
 
-sealed class Codex() : Assistant("codex", "Codex", "codex", ".codex/skills", "https://developers.openai.com/codex/cli/")
+sealed class Codex() : Assistant("codex", "Chat GPT", "codex", ".codex/skills", "https://developers.openai.com/codex/cli/")
 {
+    public override AgentCapabilities Capabilities =>
+        AgentCapabilities.ReadOnly | AgentCapabilities.WorkspaceWrite | AgentCapabilities.FullAccess;
     public override string Prefix => "$";
+    public override StringComparer SessionComparer => StringComparer.OrdinalIgnoreCase;
     public override string DeepLinkTemplate => "codex://threads/{id}";
     public override string SourceSessionEnvVar => "CODEX_THREAD_ID";
     public override string VersionMarker => "codex-cli";
     public override string[] LoginArguments => ["login", "status"];
+    internal override string SkillProgramName => "Codex";
     public override DiscoveryProtocol Discovery => DiscoveryProtocol.CodexAppServer;
     public override IReadOnlyList<string> EffortLevels => ["low", "medium", "high", "xhigh"];
     public override IAgentStreamParser CreateStreamParser() => new CodexStreamParser();
@@ -220,6 +221,9 @@ sealed class Codex() : Assistant("codex", "Codex", "codex", ".codex/skills", "ht
 
 public sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy", ".gemini/config/skills", "https://antigravity.google/docs/getting-started/?tab=cli")
 {
+    public override AgentCapabilities Capabilities =>
+        AgentCapabilities.ReadOnly | AgentCapabilities.WorkspaceWrite | AgentCapabilities.FullAccess;
+    public override StringComparer SessionComparer => StringComparer.OrdinalIgnoreCase;
     public override string DeepLinkTemplate => "antigravity://conversations/{id}";
     public override string SourceSessionEnvVar => "ANTIGRAVITY_CONVERSATION_ID";
     public override IReadOnlyList<string> KeptEnvironmentPrefixes => ["GEMINI_"];
@@ -294,6 +298,7 @@ public sealed class Antigravity() : Assistant("antigravity", "Antigravity", "agy
 
 public sealed class ClaudeCode() : Assistant("claude", "Claude Code", "claude", ".claude/skills", "https://code.claude.com/docs/en/setup")
 {
+    public override StringComparer SessionComparer => StringComparer.OrdinalIgnoreCase;
     public override string DeepLinkTemplate => "claude://sessions/{id}";
     public override string SourceSessionEnvVar => "CLAUDE_CODE_SESSION_ID";
     public override IReadOnlyList<string> KeptEnvironmentPrefixes => ["ANTHROPIC_", "CLAUDE_"];
@@ -304,9 +309,56 @@ public sealed class ClaudeCode() : Assistant("claude", "Claude Code", "claude", 
     public override string[] LoginArguments => ["auth", "status"];
     public override IAgentStreamParser CreateStreamParser() => new ClaudeStreamParser();
     public override ProviderSettings Defaults => base.Defaults with { AccessLimit = "read-only" };
-    public override bool FileEditsOnly => true;
-    public override bool SupportsSandboxShell => true;
+    public override AgentCapabilities Capabilities =>
+        AgentCapabilities.ReadOnly | AgentCapabilities.FileEdit | AgentCapabilities.SandboxShell | AgentCapabilities.FullAccess;
     public override Version MinimumEditVersion { get; } = new(2, 1, 314);
+
+    // On macOS, Claude Code's native Bash sandbox uses built-in Seatbelt (sandbox-exec).
+    // On Linux, it requires both bubblewrap (bwrap) and socat.
+    internal static bool HasUnixNativeSandboxTools()
+    {
+        if (OperatingSystem.IsMacOS()) return File.Exists("/usr/bin/sandbox-exec");
+        if (OperatingSystem.IsLinux()) return FindUnixExecutable("bwrap") && FindUnixExecutable("socat");
+        return false;
+    }
+
+    static bool FindUnixExecutable(string name)
+    {
+        if (OperatingSystem.IsWindows()) return false;
+        var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Concat(["/usr/bin", "/usr/local/bin", "/bin"]);
+        const UnixFileMode mask = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+        foreach (var dir in dirs)
+        {
+            var candidate = Path.Combine(dir, name);
+            if (!File.Exists(candidate)) continue;
+            try
+            {
+                if ((File.GetUnixFileMode(candidate) & mask) != 0) return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return false;
+    }
+
+    protected override bool UnixNativeSandboxAvailable() => HasUnixNativeSandboxTools();
+
+    public const string UnixNativeSandboxSettingsJson = """
+        {"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{"blockWritesOutsideWorkingDirectories":true,"blockReadsOutsideWorkingDirectories":true,"deny":["Edit(/**/.git/**)","Edit(/**/.claude/**)","Write(/**/.git/**)","Write(/**/.claude/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true,"filesystem":{"denyRead":["~/.ssh","~/.aws","~/.gnupg"]},"network":{"allowedDomains":[]}}}
+        """;
+
+    public static void ConfigureUnixNativeSandboxArgs(ProcessStartInfo info)
+    {
+        Add(info, "--safe-mode", "--disallowedTools", "mcp__*",
+            "--restricted", "--permission-mode", "acceptEdits", "--permission-prompts", "none",
+            "--tools", "Read,Glob,Grep,Edit,Write,Bash", "--strict-mcp-config",
+            "--disable-slash-commands", "--settings", UnixNativeSandboxSettingsJson);
+    }
+
+    public override string RenderSkillPromptHint() => OperatingSystem.IsWindows()
+        ? "获准修改时，file-edit 仅允许文件编辑，sandbox-shell 另可使用 mcp__agentrally__shell 运行沙箱命令，full-access 可直接运行命令。\nWhen authorized, if writeMode is file-edit delegate file edits only. If sandbox-shell, allow commands only via mcp__agentrally__shell. Full-access tasks can run native commands.\n"
+        : "获准修改时，file-edit 仅允许文件编辑，sandbox-shell 可在 OS 沙箱内运行 Bash 命令，full-access 可直接运行命令。\nWhen authorized, if writeMode is file-edit delegate file edits only. If sandbox-shell, allow commands only inside the OS sandbox. Full-access tasks can run native commands.\n";
 
     public override async Task CheckWriteAsync(string exe, CancellationToken token)
     {
@@ -488,24 +540,33 @@ public sealed class ClaudeCode() : Assistant("claude", "Claude Code", "claude", 
         {
             if (review || !settings.AllowsEdits(this)) throw new InvalidOperationException("Claude Code is read-only.");
             ApplyUserGateway(info);
-            // Keep native shells disabled. Only our explicit stdio server can run commands.
-            if (settings.UseShell(this))
+            if (!OperatingSystem.IsWindows() && settings.UseShell(this))
             {
-                var command = Environment.ProcessPath!;
-                var root = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(t.Folder));
-                string[] args = Path.GetFileNameWithoutExtension(command).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
-                    ? [Environment.GetCommandLineArgs()[0], "sandbox-stdio", root] : ["sandbox-stdio", root];
-                var config = JsonSerializer.Serialize(new { mcpServers = new { agentrally = new { command, args } } });
-                Add(info, "--no-chrome", "--mcp-config", config, "--allowedTools", "mcp__agentrally__shell");
+                // macOS (Seatbelt) and Linux (bubblewrap + socat): use Claude Code's native OS sandbox (fail-closed).
+                ConfigureUnixNativeSandboxArgs(info);
             }
-            else Add(info, "--safe-mode", "--disallowedTools", "mcp__*");
-            Add(info, "--restricted", "--permission-mode", "acceptEdits", "--permission-prompts", "none",
-                "--tools", "Read,Glob,Grep,Edit,Write", "--strict-mcp-config",
-                "--disable-slash-commands", "--settings", """
-                {"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{
-                    "blockWritesOutsideWorkingDirectories":true,"blockReadsOutsideWorkingDirectories":true,
-                    "deny":["Edit(/**/.git/**)","Edit(/**/.claude/**)","Write(/**/.git/**)","Write(/**/.claude/**)"]}}
-                """);
+            else
+            {
+                // Windows 11 AppContainer path (unchanged) and file-edit-only fallback.
+                // Keep native shells disabled. Only our explicit stdio server can run commands.
+                if (settings.UseShell(this))
+                {
+                    var command = Environment.ProcessPath!;
+                    var root = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(t.Folder));
+                    string[] args = Path.GetFileNameWithoutExtension(command).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+                        ? [Environment.GetCommandLineArgs()[0], "sandbox-stdio", root] : ["sandbox-stdio", root];
+                    var config = JsonSerializer.Serialize(new { mcpServers = new { agentrally = new { command, args } } });
+                    Add(info, "--no-chrome", "--mcp-config", config, "--allowedTools", "mcp__agentrally__shell");
+                }
+                else Add(info, "--safe-mode", "--disallowedTools", "mcp__*");
+                Add(info, "--restricted", "--permission-mode", "acceptEdits", "--permission-prompts", "none",
+                    "--tools", "Read,Glob,Grep,Edit,Write", "--strict-mcp-config",
+                    "--disable-slash-commands", "--settings", """
+                    {"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{
+                        "blockWritesOutsideWorkingDirectories":true,"blockReadsOutsideWorkingDirectories":true,
+                        "deny":["Edit(/**/.git/**)","Edit(/**/.claude/**)","Write(/**/.git/**)","Write(/**/.claude/**)"]}}
+                    """);
+            }
         }
         else Restrict(info);
         Model(info, t);

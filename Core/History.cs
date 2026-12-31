@@ -12,7 +12,7 @@ public record Turn(string Key, string Target, string Session, string Folder, lon
     static string Link(string provider, string id) =>
         id.Length == 0 || !AgentRegistry.TryGet(provider, out var adapter) ? "" : adapter!.SessionLink(id);
     public string Access => !Write ? "read-only" : FullAccess ? "full-access" : SandboxShell ? "sandbox-shell" :
-        Assistants.All.FirstOrDefault(a => a.Id == Target)?.EditMode ?? "workspace-write";
+        AgentRegistry.TryGet(Target, out var adapter) ? adapter!.EditMode : "workspace-write";
     public string Route => (Source == "" ? "" : Assistants.Display(Source) + " ") + "→ " + Assistants.Display(Target);
     public string Time => DateTimeOffset.FromUnixTimeMilliseconds(Started).LocalDateTime.ToString("MM/dd  HH:mm");
     public string DisplayTitle => (Favorite ? "★  " : "") + Title;
@@ -345,11 +345,11 @@ public sealed class History : IDisposable
         return db.ReadSession(item);
     }
 
-    public static Dictionary<string, string> SearchExistingGroups(string directory, string query, string sender, string recipient, string model, string access)
+    public static Dictionary<string, string> SearchExistingGroups(string directory, string query, string sender, string recipient, string model, string access, CancellationToken token = default)
     {
         if (!File.Exists(Path.Combine(directory, "AgentRally.db"))) return new();
         using var db = new History(directory, readOnly: true);
-        return db.SearchGroups(query, sender, recipient, model, access);
+        return db.SearchGroups(query, sender, recipient, model, access, token);
     }
 
     static Turn ReadTurnRow(SqliteDataReader reader) => new(
@@ -571,7 +571,7 @@ public sealed class History : IDisposable
         return list;
     }
 
-    public Dictionary<string, string> SearchGroups(string query, string sender, string recipient, string model, string access)
+    public Dictionary<string, string> SearchGroups(string query, string sender, string recipient, string model, string access, CancellationToken token = default)
     {
         using var c = db.CreateCommand();
         var flags = AccessFlags.Split(", ");
@@ -636,10 +636,14 @@ public sealed class History : IDisposable
             {where}
             ORDER BY t.started DESC, t.id DESC
             """;
+        // The search owns its connection. Interrupt SQLite even during a scan with no hits.
+        using var interrupt = token.Register(() => SQLitePCL.raw.sqlite3_interrupt(db.Handle));
+        token.ThrowIfCancellationRequested();
         using var reader = c.ExecuteReader();
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         while (reader.Read())
         {
+            token.ThrowIfCancellationRequested();
             var grp = reader.GetString(0);
             result.TryAdd(grp, reader.GetString(1));
         }
@@ -693,7 +697,11 @@ public sealed class History : IDisposable
             var t = item.Latest;
             if (t.Session.Length == 0 || t.State != "已完成") continue;
             if (!string.IsNullOrEmpty(source) && t.Source != source) continue;
-            if (!string.IsNullOrEmpty(sourceSessionId) && !string.Equals(t.SourceSessionId, sourceSessionId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(sourceSessionId))
+            {
+                var comparer = AgentRegistry.TryGet(t.Source, out var agent) ? agent!.SessionComparer : StringComparer.Ordinal;
+                if (!comparer.Equals(t.SourceSessionId, sourceSessionId)) continue;
+            }
             if (!string.IsNullOrEmpty(target) && t.Target != target) continue;
             if (normalizedFolder != null && !normalizedFolder.Equals(Path.TrimEndingDirectorySeparator(t.Folder), comparison)) continue;
             list.Add(new(t.Session, t.Target, t.Source, t.SourceSessionId, t.Folder, t.Access, t.Started, t.Title, item.TurnCount, t.State));

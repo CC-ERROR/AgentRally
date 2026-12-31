@@ -12,6 +12,9 @@ public record ToolReport(string Version, bool SignedIn, ModelOption[] Models);
 
 public static class ModelDiscovery
 {
+    static readonly string ClientVersion =
+        (typeof(ModelDiscovery).Assembly.GetName().Version ?? new Version(0, 9, 0)).ToString(3);
+
     public static async Task<ToolReport> Query(string path, string target, CancellationToken cancel)
     {
         var assistant = Assistants.Get(target);
@@ -149,7 +152,7 @@ public static class ModelDiscovery
 
         try
         {
-            await Request("initialize", new { clientInfo = new { name = "agent_rally", version = App.ReleaseVersion.ToString(3) } });
+            await Request("initialize", new { clientInfo = new { name = "agent_rally", version = ClientVersion } });
             await server.StandardInput.WriteLineAsync("""{"method":"initialized"}""");
             var models = new List<ModelOption>();
             var seen = new HashSet<string>();

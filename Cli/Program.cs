@@ -11,9 +11,9 @@ if (args.Length == 0 || args[0] == "--help")
         agent-rally-cli doctor [--json]
         agent-rally-cli language [--json]
         agent-rally-cli providers [--json]
-        agent-rally-cli sessions --recent [--from ID] [--source-session UUID] [--target ID] [--cwd path] [--limit N] [--json]
-        Source grouping: --from ID [--source-session UUID] [--source-title "original title"]
-        agent-rally-cli ask {string.Join("|", Assistants.All.Select(a => a.Id))} [--from ID] --task "prompt or - for stdin" [--cwd path|--no-project] [--resume UUID|--resume-last|--new-session] [--model ID] [--effort LEVEL] [--language ui|auto|CODE] [--read-only|--write] [--review [--reviewer ID]] [--no-save|--save] [--json]
+        agent-rally-cli sessions --recent [--from ID] [--source-session ID] [--target ID] [--cwd path] [--limit N] [--json]
+        Source grouping: --from ID [--source-session ID] [--source-title "original title"]
+        agent-rally-cli ask {string.Join("|", Assistants.All.Select(a => a.Id))} [--from ID] --task "prompt or - for stdin" [--cwd path|--no-project] [--resume ID|--resume-last|--new-session] [--model ID] [--effort LEVEL] [--language ui|auto|CODE] [--read-only|--write] [--review [--reviewer ID]] [--no-save|--save] [--json]
         --no-project runs a new read-only conversation in a temporary folder. Never use it for project work.
         By default, only --write requests edits. --review requests one permitted read-only review. AgentRally saves plaintext Q&A locally by default. --no-save skips this turn.
         """);
@@ -24,8 +24,9 @@ try
 {
     if (string.Equals(Path.GetFileName(Environment.ProcessPath), SkillLauncher.Name, StringComparison.OrdinalIgnoreCase))
         return SkillLauncher.Forward(args);
-    using var activity = OperatingSystem.IsWindows() && args[0] == "ask" ? ActivityGuard.Enter(false) : null;
+    using var activity = args[0] == "ask" ? ActivityGuard.Enter(false) : null;
     var settings = Preferences.Load(out var warning);
+    using var storageLease = activity == null ? null : ActivityGuard.EnterStorage(false, settings.DataDirectory());
     if (args is ["doctor" or "providers"] or ["doctor" or "providers", "--json"])
     {
         if (json)
@@ -94,8 +95,8 @@ try
         var sTarget = sOptions.GetValueOrDefault("--target", "");
         if (sTarget.Length > 0) Assistants.Get(sTarget);
         var sOrigin = sOptions.GetValueOrDefault("--source-session", "");
-        if (sOrigin.Length > 0 && !Guid.TryParseExact(sOrigin, "D", out _))
-            throw new ArgumentException("Invalid --source-session UUID.");
+        if (sOrigin.Length > 0 && !AgentRegistry.ValidSourceSession(sSource, sOrigin))
+            throw new ArgumentException("Invalid --source-session ID.");
         var sFolder = sOptions.GetValueOrDefault("--cwd", "");
         var dbDir = settings.DataDirectory();
         List<RecentSession> recent = [];
@@ -156,9 +157,9 @@ try
     var origin = options.TryGetValue("--source-session", out var explicitOrigin) ? explicitOrigin :
         (source.Length > 0 && AgentRegistry.TryGet(source, out var sourceAdapter) ? sourceAdapter!.ReadSourceSessionFromEnvironment() : null) ?? "";
     var originTitle = options.GetValueOrDefault("--source-title", "").Trim();
-    if (origin.Length > 0 && !Guid.TryParseExact(origin, "D", out _))
+    if (origin.Length > 0 && !AgentRegistry.ValidSourceSession(source, origin))
     {
-        if (options.ContainsKey("--source-session")) throw new ArgumentException("Invalid --source-session UUID.");
+        if (options.ContainsKey("--source-session")) throw new ArgumentException("Invalid --source-session ID.");
         origin = "";
     }
     if ((source == "" && (origin != "" || originTitle != "")) || originTitle.Length > 200 || originTitle.Any(char.IsControl))

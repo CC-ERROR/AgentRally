@@ -58,9 +58,9 @@ public sealed record Preferences
     public string Model(string target) => For(target).Model;
     public string Effort(string target) => For(target).Effort;
     // Only an explicit opt-in enables file tools.
-    public bool FullAccess(Assistant a) => DelegationPermission == "full-access" && For(a.Id).TargetEnabled &&
+    public bool FullAccess(Assistant a) => a.Callable && a.SupportsFullAccess && DelegationPermission == "full-access" && For(a.Id).TargetEnabled &&
         For(a.Id).AccessLimit == a.EditAccessLimit;
-    public bool AllowsEdits(Assistant a) => FullAccess(a) || (DelegationPermission != "read-only" && For(a.Id).TargetEnabled &&
+    public bool AllowsEdits(Assistant a) => FullAccess(a) || (a.Callable && DelegationPermission != "read-only" && For(a.Id).TargetEnabled &&
         (For(a.Id).AccessLimit == a.EditAccessLimit || For(a.Id).AccessLimit == "workspace-write") && a.CanEdit);
     public string Access(Assistant a) => !AllowsEdits(a) ? "read-only" :
         DelegationPermission == "full-access" && !FullAccess(a) ? "workspace-write" : DelegationPermission;
@@ -148,7 +148,7 @@ public sealed record Preferences
         foreach (var (id, p) in Providers)
         {
             if (p == null || (p.AccessLimit is not ("inherit" or "read-only" or "workspace-write") &&
-                !(p.AccessLimit == "file-edit" && Assistants.All.Any(a => a.Id == id && a.FileEditsOnly)))) throw new InvalidDataException("Invalid provider settings.");
+                !(p.AccessLimit == "file-edit" && (!AgentRegistry.TryGet(id, out var known) || known!.FileEditsOnly)))) throw new InvalidDataException("Invalid provider settings.");
             var model = p.Model;
             if (model == null || model.StartsWith('-') || model.Any(char.IsControl))
                 throw new InvalidDataException("Invalid model ID.");

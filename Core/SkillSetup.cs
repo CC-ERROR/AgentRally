@@ -15,32 +15,40 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
     static bool Overlaps(string a, string b) => ContainsPath(a, b) || ContainsPath(b, a);
 
     public static IEnumerable<(Assistant Host, Assistant Target)> Directions(Preferences p) =>
-        from host in Assistants.All
-        where host.CanHost && p.For(host.Id).HostEnabled
-        from target in Assistants.All
-        where target != host && target.Callable && p.For(target.Id).TargetEnabled
-        select (host, target);
+        Directions(p, AgentRegistry.All);
+
+    static IEnumerable<(Assistant Host, Assistant Target)> Directions(Preferences p, IReadOnlyList<Assistant> agents)
+    {
+        var targets = agents.Where(a => a.Callable && p.For(a.Id).TargetEnabled).ToArray();
+        foreach (var host in agents)
+        {
+            if (!host.CanHost || host.SkillStrategy != SkillInjectionStrategy.SkillDirectory || !p.For(host.Id).HostEnabled) continue;
+            foreach (var target in targets)
+                if (target != host) yield return (host, target);
+        }
+    }
 
     public static SkillSetup[] For(Preferences p, string home, string executable)
     {
         if (!Path.IsPathFullyQualified(home) || !Path.IsPathFullyQualified(executable))
             throw new ArgumentException("Absolute paths required.");
-        var roots = Assistants.All.ToDictionary(host => host.Id, host =>
-        {
-            var root = p.For(host.Id).SkillsRoot;
-            return Normalize(root == "" ? host.DefaultRoot(home) : root);
-        });
-        bool Conflicts(Assistant host, string root) =>
-            Assistants.All.Any(other => other.Id != host.Id &&
-                (Overlaps(root, Normalize(other.DefaultRoot(home))) || Overlaps(root, roots[other.Id])));
-        return Directions(p).Select(pair =>
-        {
-            var root = roots[pair.Host.Id];
-            return new SkillSetup(pair.Host.Id, pair.Target.Id, root, executable)
+        var agents = AgentRegistry.All;
+        // Reserve disabled hosts' paths too. Compute conflicts once per host, not once per route.
+        var roots = agents.Where(a => a.CanHost && a.SkillStrategy == SkillInjectionStrategy.SkillDirectory)
+            .ToDictionary(a => a.Id, a =>
             {
-                Conflict = Conflicts(pair.Host, root)
-            };
-        }).ToArray();
+                var configured = p.For(a.Id).SkillsRoot;
+                var original = Normalize(a.DefaultRoot(home));
+                return (Original: original, Current: configured == "" ? original : Normalize(configured));
+            });
+        var conflicts = roots.Where(host => roots.Any(other => other.Key != host.Key &&
+            (Overlaps(host.Value.Current, other.Value.Original) || Overlaps(host.Value.Current, other.Value.Current))))
+            .Select(host => host.Key).ToHashSet(StringComparer.Ordinal);
+        return Directions(p, agents).Select(pair =>
+            new SkillSetup(pair.Host.Id, pair.Target.Id, roots[pair.Host.Id].Current, executable)
+            {
+                Conflict = conflicts.Contains(pair.Host.Id)
+            }).ToArray();
     }
 
     string PowerShellCommand => "& '" + Executable.Replace("'", "''") + "' ";
@@ -58,7 +66,7 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
         var bash = "'" + Executable.Replace("\\", "/").Replace("'", "'\"'\"'") + "'";
         var spec = Assistants.Get(Target);
         return template.Replace("{{target}}", Target).Replace("{{source}}", Source)
-            .Replace("{{entryDir}}", Path.GetDirectoryName(Executable)).Replace("{{name}}", spec.Name).Replace("{{host}}", Host)
+            .Replace("{{entryDir}}", Path.GetDirectoryName(Executable)).Replace("{{name}}", spec.SkillProgramName).Replace("{{host}}", Assistants.Get(Source).SkillProgramName)
             .Replace("{{manual}}", Assistants.Get(Source).ExplicitInvocationOnly ? "disable-model-invocation: true\n" : "")
             .Replace("{{limit}}", spec.RenderSkillPromptHint())
             .Replace("\nagent-rally-cli ", "\n" + PowerShellCommand)
@@ -73,7 +81,7 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
     public void Install(bool reinstall = false)
     {
         CheckRoute();
-        if (!File.Exists(Executable)) throw new FileNotFoundException("Missing agent-rally-cli.exe. Extract the entire ZIP.");
+        if (!File.Exists(Executable)) throw new FileNotFoundException($"Missing {SkillLauncher.CliFileName}. Extract the entire ZIP.");
         ManagedSkill.Install(Root, Name, Render(), reinstall);
     }
     public void Uninstall() { CheckRoute(); ManagedSkill.Uninstall(Root, Name); }

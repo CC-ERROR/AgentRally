@@ -34,27 +34,6 @@ public static class SafeLocalFileLink
         }
     }
 
-    public static bool IsWithinRoot(string? candidatePath, string? projectRoot)
-    {
-        if (string.IsNullOrWhiteSpace(candidatePath) || string.IsNullOrWhiteSpace(projectRoot))
-            return false;
-
-        try
-        {
-            var resolvedCandidate = Path.GetFullPath(candidatePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var resolvedRoot = Path.GetFullPath(projectRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (resolvedRoot.Length == 0) return false;
-
-            var comparison = OperatingSystem.IsWindows()
-                ? StringComparison.OrdinalIgnoreCase
-                : StringComparison.Ordinal;
-
-            return string.Equals(resolvedCandidate, resolvedRoot, comparison) ||
-                resolvedCandidate.StartsWith(resolvedRoot + Path.DirectorySeparatorChar, comparison);
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    public static bool IsWithinRoot(string? candidatePath, string? projectRoot) =>
+        AgentRally.Paths.ProjectPath.Contains(candidatePath, projectRoot);
 }

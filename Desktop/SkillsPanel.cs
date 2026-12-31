@@ -1,35 +1,38 @@
 using AgentRally.Core;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
 using System.IO;
-using System.Windows;
-using System.Windows.Controls;
-using Ui = Wpf.Ui.Controls;
 
 namespace Desktop;
 
 public partial class MainWindow
 {
     string installMessage = "";
-    void OpenSkills(object sender, RoutedEventArgs e) => ShowOptions(1);
 
     Button Primary(string text, Action action)
     {
-        var button = ActionButton(text, action);
-        button.Background = Paint("Accent");
-        button.Foreground = System.Windows.Media.Brushes.White;
-        button.Padding = new(18, 9, 18, 9);
+        var button = new Button { Content = text, Padding = new Thickness(18, 9) };
+        button.Classes.Add("primary");
+        button.Click += (_, _) => action();
         return button;
     }
 
     void Notice(string value)
     {
         installMessage = value;
-        if (Options.Visibility == Visibility.Visible) RenderSection();
-        else if (activeSession == null) Draw(null); else Status.Text = value;
+        if (Options.IsVisible) RenderSection();
+        else if (activeSession == null) Draw(null);
+        else Status.Text = value;
     }
 
     void ChangeSkills(IEnumerable<SkillSetup> skills, bool remove = false, bool reinstall = false)
     {
-        if (Options.Visibility == Visibility.Visible && draft != current)
+        if (Options.IsVisible && draft != current)
         {
             ErrorText.Text = L("请先保存更改，再管理技能。", "Save your settings first.");
             return;
@@ -45,6 +48,7 @@ public partial class MainWindow
             if (!remove) vm.EnsureLauncher();
         }
         catch (Exception ex) { Notice(ex.Message); return; }
+
         var report = new List<string>();
         foreach (var skill in skills)
         {
@@ -102,12 +106,12 @@ public partial class MainWindow
 
     Button RemoveSkillButton(SkillSetup skill)
     {
-        var button = ActionButton(L("卸载", "Uninstall"), () =>
+        var button = ActionButton(L("卸载", "Uninstall"), async () =>
         {
             var title = L("卸载此技能？", "Uninstall this skill?");
             var message = $"{skill.Host} → {TargetName(skill)}\n{skill.FileName}\n\n" +
                 L("仅删除此技能文件，保留其他文件、设置和历史记录。", "Only this skill file will be removed. Other files, settings and history are kept.");
-            if (MessageBox.Show(this, message, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
+            if (await ConfirmDialogAsync(title, message))
                 ChangeSkills([skill], remove: true);
         });
         button.Name = ControlName("Remove_", skill.Source + "_" + skill.Target);
@@ -116,21 +120,26 @@ public partial class MainWindow
 
     static string TargetName(SkillSetup skill) => AgentRegistry.Get(skill.Target).Name;
 
-    Ui.Card SkillCard(StackPanel content) => new()
+    Border SkillCard(StackPanel content) => new()
     {
-        Content = content, Padding = new(16, 12, 16, 12), Margin = new(0, 0, 0, 10),
-        HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = Paint("Card"), BorderBrush = Paint("CardBorder")
+        Tag = "SkillCard",
+        Child = content,
+        Padding = new Thickness(16, 12),
+        Margin = new Thickness(0, 0, 0, 10),
+        Background = Paint("Card"),
+        BorderBrush = Paint("CardBorder"),
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(8)
     };
 
     DockPanel CopyLine(string text, bool example, bool highlight = false)
     {
-        var row = new DockPanel { Margin = new(0, 4, 0, 0) };
+        var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
         var copy = ActionButton(L("复制", "Copy"), null);
-        copy.ToolTip = example ? L("复制调用示例", "Copy example") : L("复制技能名称", "Copy skill name");
+        ToolTip.SetTip(copy, example ? L("复制调用示例", "Copy example") : L("复制技能名称", "Copy skill name"));
         copy.Click += (_, _) =>
         {
-            try { Clipboard.SetText(text); copy.Content = L("已复制", "Copied"); }
-            catch { copy.Content = L("重试", "Retry"); }
+            copy.Content = CopyMarkdownText(text) ? L("已复制", "Copied") : L("重试", "Retry");
         };
         DockPanel.SetDock(copy, Dock.Right);
         row.Children.Add(copy);
@@ -143,40 +152,45 @@ public partial class MainWindow
         string target = skill.Target;
         var adapter = AgentRegistry.Get(target);
         var status = Caption(L("检测中…", "Checking…"), 12, "Muted");
-        status.Margin = new(0, 4, 0, 6);
+        status.Margin = new Thickness(0, 4, 0, 6);
         card.Children.Add(status);
-        var choose = ActionButton("", null);
-        choose.HorizontalAlignment = HorizontalAlignment.Stretch;
-        choose.Background = Paint("Control");
-        choose.BorderBrush = Paint("ControlBorder");
-        choose.BorderThickness = new(1);
-        choose.Padding = new(10, 8, 10, 8);
+
+        var choose = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(10, 7)
+        };
+        choose.Classes.Add("control");
         var menu = AttachModelMenu(choose);
+
         if (adapter.EffortLevels.Count > 0)
         {
             var pair = new Grid();
-            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.7, GridUnitType.Star) });
-            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
-            pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 96 });
+            pair.ColumnDefinitions.Add(new ColumnDefinition(1.7, GridUnitType.Star));
+            pair.ColumnDefinitions.Add(new ColumnDefinition(8, GridUnitType.Pixel));
+            pair.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 96 });
 
             var modelCol = new StackPanel();
             modelCol.Children.Add(Caption(L("使用模型", "Model"), 12, "Muted"));
-            choose.Margin = new(0, 4, 0, 0);
+            choose.Margin = new Thickness(0, 4, 0, 0);
             modelCol.Children.Add(choose);
             Grid.SetColumn(modelCol, 0);
             pair.Children.Add(modelCol);
 
             var effortCol = new StackPanel();
             effortCol.Children.Add(Caption(L("思考强度", "Effort"), 12, "Muted"));
-            var effortChoose = ActionButton("", null);
-            effortChoose.Name = ControlName("CardEffort_", skill.Source + "_" + target);
-            effortChoose.HorizontalAlignment = HorizontalAlignment.Stretch;
-            effortChoose.Background = Paint("Control");
-            effortChoose.BorderBrush = Paint("ControlBorder");
-            effortChoose.BorderThickness = new(1);
-            effortChoose.Padding = new(10, 8, 10, 8);
-            effortChoose.Margin = new(0, 4, 0, 0);
+            var effortChoose = new Button
+            {
+                Name = ControlName("CardEffort_", skill.Source + "_" + target),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(10, 7),
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            effortChoose.Classes.Add("control");
             var effortMenu = AttachModelMenu(effortChoose);
+
             void PopulateEffort()
             {
                 effortMenu.Items.Clear();
@@ -184,12 +198,7 @@ public partial class MainWindow
                 foreach (var level in adapter.EffortLevels.Prepend(""))
                 {
                     bool active = level.Equals(selectedEffort, StringComparison.OrdinalIgnoreCase);
-                    var item = new MenuItem
-                    {
-                        Header = EffortLabel(level, verbose: level.Length == 0),
-                        IsChecked = active,
-                        Icon = CheckMarkIcon(active)
-                    };
+                    var item = new MenuItem { Header = (active ? "✓  " : "     ") + EffortLabel(level, verbose: level.Length == 0) };
                     item.Click += (_, _) =>
                     {
                         try
@@ -206,8 +215,9 @@ public partial class MainWindow
                 label.TextWrapping = TextWrapping.NoWrap;
                 label.TextTrimming = TextTrimming.CharacterEllipsis;
                 effortChoose.Content = label;
-                effortChoose.ToolTip = L("思考强度：", "Reasoning effort: ") + EffortLabel(selectedEffort, verbose: true);
+                ToolTip.SetTip(effortChoose, L("思考强度：", "Reasoning effort: ") + EffortLabel(selectedEffort, verbose: true));
             }
+
             PopulateEffort();
             effortCol.Children.Add(effortChoose);
             Grid.SetColumn(effortCol, 2);
@@ -217,9 +227,10 @@ public partial class MainWindow
         else
         {
             card.Children.Add(Caption(L("使用模型", "Model"), 12, "Muted"));
-            choose.Margin = new(0, 4, 0, 0);
+            choose.Margin = new Thickness(0, 4, 0, 0);
             card.Children.Add(choose);
         }
+
         void ConfigureTool() => ShowOptions(InGuide ? GuideStart + 1 : 2);
         void Populate(ModelOption[] models)
         {
@@ -239,23 +250,25 @@ public partial class MainWindow
             value.TextWrapping = TextWrapping.NoWrap;
             value.TextTrimming = TextTrimming.CharacterEllipsis;
             choose.Content = value;
-            choose.ToolTip = selected.Length == 0 ? label : selected;
+            ToolTip.SetTip(choose, selected.Length == 0 ? label : selected);
         }
+
         Populate([]);
         void Warn(string text)
         {
             status.Text = text;
             status.Foreground = Paint("Warning");
-            status.Cursor = System.Windows.Input.Cursors.Hand;
+            status.Cursor = new Cursor(StandardCursorType.Hand);
             status.TextDecorations = TextDecorations.Underline;
-            status.MouseLeftButtonUp += (_, _) => ConfigureTool();
+            status.PointerPressed += (_, _) => ConfigureTool();
         }
+
         if (path == null)
         {
             Warn(L("未找到工具 · 去配置", "CLI missing · Open connections"));
             return;
         }
-        using var request = new System.Threading.CancellationTokenSource();
+        using var request = new CancellationTokenSource();
         probes.Add(request);
         try
         {
@@ -293,32 +306,38 @@ public partial class MainWindow
         if (!hosts.Contains(activeHost)) activeHost = hosts[0];
         if (grouped)
         {
-            var tabs = new WrapPanel { Margin = new(0, 8, 0, 4) };
+            var tabs = new WrapPanel { Margin = new Thickness(0, 8, 0, 4) };
             var senderLabel = Caption(L("发起方", "Send from"), 13, "Muted");
-            senderLabel.Margin = new(0, 0, 12, 8);
+            senderLabel.Margin = new Thickness(0, 0, 12, 8);
             tabs.Children.Add(senderLabel);
             foreach (var host in hosts)
             {
-                var tab = ActionButton(AgentRegistry.Display(host), () =>
+                var tab = ActionButton("", () =>
                 {
                     activeHost = host;
-                    if (Options.Visibility == Visibility.Visible) RenderSection(); else Draw(null);
+                    if (Options.IsVisible) RenderSection(); else Draw(null);
                 });
                 tab.Name = ControlName("Tab_", host);
-                tab.Margin = new(0, 0, 8, 8);
-                tab.Content = AssistantLabel(host, AgentRegistry.Display(host), 13, host == activeHost ? "Link" : "Ink", false, 15);
-                if (host == activeHost) { tab.Background = Paint("Selected"); tab.BorderBrush = Paint("ControlBorder"); tab.BorderThickness = new(1); tab.Foreground = Paint("Link"); }
+                tab.Margin = new Thickness(0, 0, 8, 8);
+                tab.Content = AssistantLabel(host, AgentRegistry.Display(host), 13, host == activeHost ? "Link" : "Ink", false, 18);
+                {
+                    tab.Background = Paint("Selected");
+                    tab.BorderBrush = Paint("ControlBorder");
+                    tab.BorderThickness = new Thickness(1);
+                }
                 tabs.Children.Add(tab);
             }
             panel.Children.Add(tabs);
         }
+
         var visible = all.Where(x => !grouped || x.Source == activeHost).ToArray();
-        var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 1 };
+        var grid = new UniformGrid { Columns = !settings && visible.Length > 1 ? 2 : 1 };
         if (!settings)
         {
-            grid.SizeChanged += (_, _) => grid.Columns = grid.ActualWidth >= 630 && visible.Length > 1 ? 2 : 1;
+            grid.SizeChanged += (_, e) => grid.Columns = e.NewSize.Width >= 630 && visible.Length > 1 ? 2 : 1;
             panel.Children.Add(grid);
         }
+
         var pending = new List<SkillSetup>();
         int installed = 0;
         bool conflict = false;
@@ -341,10 +360,12 @@ public partial class MainWindow
             row.Children.Add(mark);
             row.Children.Add(RouteLabel(skill.Source, skill.Host, skill.Target, TargetName(skill)));
             card.Children.Add(row);
+
             var name = CopyLine(skill.Name, false);
             var tag = Caption(L("技能  ", "Skill  "), 13, "Muted");
             name.Children.Insert(1, tag);
             card.Children.Add(name);
+
             var target = AgentRegistry.Get(skill.Target);
             var access = current.Access(target);
             card.Children.Add(Caption(access switch
@@ -356,13 +377,15 @@ public partial class MainWindow
                 "workspace-write" => L("允许工作区修改", "Workspace edits allowed"),
                 _ => L("修改需按任务授权", "Edits on request")
             }, 12, "Muted"));
+
             if (settings)
             {
-                var display = skill.FileName.StartsWith(vm.Home + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ? "~" + skill.FileName[vm.Home.Length..] : skill.FileName;
+                var display = skill.FileName.StartsWith(vm.Home + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                    ? "~" + skill.FileName[vm.Home.Length..] : skill.FileName;
                 var location = Caption(display, 12, "Muted");
                 location.TextWrapping = TextWrapping.NoWrap;
                 location.TextTrimming = TextTrimming.CharacterEllipsis;
-                location.ToolTip = skill.FileName;
+                ToolTip.SetTip(location, skill.FileName);
                 card.Children.Add(location);
                 var model = current.Model(skill.Target);
                 var effort = current.Effort(skill.Target);
@@ -373,10 +396,11 @@ public partial class MainWindow
 
             var example = AgentRegistry.Get(skill.Source).Prefix + skill.Name + L(" 请复核项目说明。", " Review the README.");
             var hint = Caption(L($"在 {skill.Host} 中输入", $"Try in {skill.Host}"), 12, "Muted");
-            hint.Margin = new(0, 12, 0, 0);
+            hint.Margin = new Thickness(0, 12, 0, 0);
             card.Children.Add(hint);
             card.Children.Add(CopyLine(example, true, ready));
-            var controls = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(0, 8, 0, 0) };
+
+            var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 8, 0, 0) };
             if (skill.Conflict)
                 card.Children.Add(Caption(L("技能目录与其他助手的目录重叠，请改用独立目录。", "Skill folders overlap. Choose a separate folder for each assistant."), 13, "Warning"));
             if (state == InstallState.Conflict)
@@ -395,9 +419,8 @@ public partial class MainWindow
                 if (!settings || state == InstallState.Missing)
                 {
                     var button = ActionButton(state == InstallState.Missing ? L("安装技能", "Install skill") : L("更新 / 修复", "Update / repair"), () => ChangeSkills([skill]));
-                    button.Background = Paint("Control");
-                    button.BorderBrush = Paint("ControlBorder");
-                    button.BorderThickness = new(1);
+                    button.Classes.Clear();
+                    button.Classes.Add("control");
                     controls.Children.Add(button);
                 }
             }
@@ -405,21 +428,23 @@ public partial class MainWindow
             {
                 var reinstall = ActionButton(L("重新安装", "Reinstall"), () => ChangeSkills([skill], reinstall: true));
                 reinstall.Name = ControlName("Reinstall_", skill.Source + "_" + skill.Target);
-                reinstall.ToolTip = L("读取已保存的配置，重新生成并替换此技能。", "Read saved settings and regenerate this skill.");
-                reinstall.Background = Paint("Control");
-                reinstall.BorderBrush = Paint("ControlBorder");
-                reinstall.BorderThickness = new(1);
+                ToolTip.SetTip(reinstall, L("读取已保存的配置，重新生成并替换此技能。", "Read saved settings and regenerate this skill."));
+                reinstall.Classes.Clear();
+                reinstall.Classes.Add("control");
                 controls.Children.Add(reinstall);
                 controls.Children.Add(RemoveSkillButton(skill));
             }
             card.Children.Add(controls);
+
             var view = SkillCard(card);
             if (settings) panel.Children.Add(view);
-            else { view.Margin = new(5, 0, 5, 10); grid.Children.Add(view); }
+            else { view.Margin = new Thickness(5, 0, 5, 10); grid.Children.Add(view); }
         }
+
         if (grouped && pending.Count > 1)
             panel.Children.Add(ActionButton(L($"安装或更新 {AgentRegistry.Display(activeHost)} 的 {pending.Count} 个技能",
                 $"Install or update {pending.Count} skills for {AgentRegistry.Display(activeHost)}"), () => ChangeSkills(pending)));
+
         var eligible = all.Where(skill =>
         {
             try { return skill.Inspect() is InstallState.Missing or InstallState.Outdated; }
@@ -429,7 +454,8 @@ public partial class MainWindow
         {
             var bulk = Primary(L($"安装或更新全部 {eligible.Length} 个待处理技能", $"Install or update all {eligible.Length} pending skills"), () => ChangeSkills(eligible));
             bulk.Name = "InstallBoth";
-            bulk.Margin = new(0, 4, 0, 6); bulk.HorizontalAlignment = HorizontalAlignment.Center;
+            bulk.Margin = new Thickness(0, 4, 0, 6);
+            bulk.HorizontalAlignment = HorizontalAlignment.Center;
             panel.Children.Add(bulk);
         }
         if (installed == visible.Length) panel.Children.Add(Caption(L("当前技能均已安装", "All shown skills installed"), 14, "Link", true));
@@ -442,23 +468,31 @@ public partial class MainWindow
     void SetupPanel()
     {
         var title = Caption(L("连接你的 AI 助手", "Connect your assistants"), 25, "Ink", true);
-        title.Margin = new(0, 4, 0, 8); Body.Children.Add(title);
+        title.Margin = new Thickness(0, 4, 0, 8);
+        Body.Children.Add(title);
         var intro = Caption(L("模型选择自动保存，切换模型无需重装技能。检测可能联网，不发送提问。", "Model changes save immediately without reinstalling. Detection may go online without sending a prompt."), 14, "Muted");
-        intro.Margin = new(0, 0, 0, 16); Body.Children.Add(intro);
-        var privacy = new DockPanel { Margin = new(0, 0, 0, 17) };
-        var toggle = new Ui.ToggleSwitch { IsChecked = current.AutoSave, VerticalAlignment = VerticalAlignment.Center };
-        toggle.Click += (_, _) =>
+        intro.Margin = new Thickness(0, 0, 0, 16);
+        Body.Children.Add(intro);
+
+        var privacy = new DockPanel { Margin = new Thickness(0, 0, 0, 17) };
+        var toggle = new ToggleSwitch { IsChecked = current.AutoSave, VerticalAlignment = VerticalAlignment.Center, OnContent = "", OffContent = "" };
+        toggle.IsCheckedChanged += (_, _) =>
         {
-            try { draft = current with { AutoSave = toggle.IsChecked == true }; vm.Save(); Reload(true); }
+            var next = toggle.IsChecked == true;
+            if (next == current.AutoSave) return;
+            try { draft = current with { AutoSave = next }; vm.Save(); Reload(true); }
             catch (Exception ex) { draft = current; Notice(ex.Message); }
         };
-        DockPanel.SetDock(toggle, Dock.Right); privacy.Children.Add(toggle);
+        DockPanel.SetDock(toggle, Dock.Right);
+        privacy.Children.Add(toggle);
         var copy = new StackPanel();
         copy.Children.Add(Caption(L("自动记录协作问答", "Save AgentRally history automatically"), 14, "Ink", true));
         copy.Children.Add(Caption(L("本机明文保存，仅限通过 AgentRally 发起的任务。可用 --no-save 跳过当轮。", "Plaintext on this device, only for AgentRally requests. Use --no-save to skip a turn."), 12, "Muted"));
-        privacy.Children.Add(copy); Body.Children.Add(privacy);
+        privacy.Children.Add(copy);
+        Body.Children.Add(privacy);
+
         SkillCards(Body, false);
-        var links = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new(0, 12, 0, 0) };
+        var links = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
         links.Children.Add(ActionButton(L("AI 连接", "Connections"), () => ShowOptions(2)));
         links.Children.Add(ActionButton(L("设置向导", "Setup guide"), () => ShowOptions(GuideStart)));
         links.Children.Add(ActionButton(L("存储与隐私", "Privacy"), () => ShowOptions(5)));
@@ -477,12 +511,12 @@ public partial class MainWindow
                 var count = await vm.CheckSetup();
                 int total = AgentRegistry.All.Count(a => a.Callable && current.For(a.Id).TargetEnabled);
                 button.Content = L($"自检通过 · 找到 {count}/{total} 个 CLI", $"Check passed · {count}/{total} CLIs found");
-                button.ToolTip = L("离线自检不验证登录状态", "Offline check does not verify sign-in");
+                ToolTip.SetTip(button, L("离线自检不验证登录状态", "Offline check does not verify sign-in"));
             }
             catch (Exception ex)
             {
                 button.Content = L("自检失败 · 重试", "Check failed · Retry");
-                button.ToolTip = ex.Message;
+                ToolTip.SetTip(button, ex.Message);
             }
             finally { button.IsEnabled = true; }
         };
@@ -497,21 +531,25 @@ public partial class MainWindow
             ShowOptions(GuideStart);
         });
         guide.Name = "OpenGuide";
-        var commands = new WrapPanel { Margin = new(0, 0, 0, 8) };
+
+        var commands = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
         var scan = ActionButton(L("重新扫描", "Rescan"), RescanSkills);
         scan.Name = "RescanSkills";
-        scan.ToolTip = L("重新读取已保存配置、CLI 路径和本机技能状态，不会发送提问。", "Reload settings, CLI paths and skill files offline.");
-        scan.Background = Paint("Selected");
-        scan.BorderBrush = Paint("ControlBorder");
-        scan.BorderThickness = new(1);
+        ToolTip.SetTip(scan, L("重新读取已保存配置、CLI 路径和本机技能状态，不会发送提问。", "Reload settings, CLI paths and skill files offline."));
+        scan.Classes.Clear();
+        scan.Classes.Add("control");
+        scan.Margin = new Thickness(0, 0, 6, 0);
         commands.Children.Add(scan);
         commands.Children.Add(TestButton());
         commands.Children.Add(guide);
         Form.Children.Add(commands);
+
         if (vm.LauncherProblem != null && vm.LauncherProblem != installMessage) Form.Children.Add(Caption(vm.LauncherProblem, 13, "Warning"));
-        else if (!File.Exists(vm.CliPath)) Form.Children.Add(Caption(L("未找到 agent-rally-cli.exe，请完整解压便携包。", "Missing CLI. Extract the complete portable package."), 13, "Warning"));
+        else if (!File.Exists(vm.CliPath)) Form.Children.Add(Caption(L($"未找到 {SkillLauncher.CliFileName}，请完整解压便携包。", $"Missing {SkillLauncher.CliFileName}. Extract the complete package."), 13, "Warning"));
         if (installMessage.Length > 0) Form.Children.Add(Caption(installMessage, 13, "Ink"));
+
         SkillCards(Form, true);
+
         var disabled = vm.DisabledSkills().ToArray();
         if (disabled.Length > 0)
         {
@@ -519,10 +557,13 @@ public partial class MainWindow
             foreach (var skill in disabled)
                 Row(skill.Host + " → " + TargetName(skill) + " · " + skill.Name, skill.FileName, RemoveSkillButton(skill));
         }
+
         foreach (var a in AgentRegistry.All.Where(a => a.CanHost && draft.For(a.Id).HostEnabled))
             PathField(a.Name + L(" 技能目录", " skills folder"), draft.For(a.Id).SkillsRoot, a.DefaultRoot(vm.Home),
                 x => draft = draft.Update(a.Id, draft.For(a.Id) with { SkillsRoot = x }));
+
         var note = Caption(L("更改目录不会移动旧技能。需要时请先卸载。仅选择助手能识别的受信任目录。", "Changing folders leaves earlier installs in place. Remove them first if needed. Choose trusted folders recognized by the host."), 12, "Muted");
-        note.Margin = new(0, 10, 0, 0); Form.Children.Add(note);
+        note.Margin = new Thickness(0, 10, 0, 0);
+        Form.Children.Add(note);
     }
 }
