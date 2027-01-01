@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.9.0-2563eb" alt="Version 0.9.0" />
+  <img src="https://img.shields.io/badge/version-0.9.1-2563eb" alt="Version 0.9.1" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Avalonia-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0-512bd4" alt=".NET 8" />
 </p>
@@ -20,7 +20,7 @@
   简体中文 ·
   <a href="https://github.com/CC-ERROR/AgentRally/releases/latest"><strong>下载 Windows x64 便携版</strong></a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
-  <a href="docs/V0.9.0.md">v0.9.0 说明</a> ·
+  <a href="docs/V0.9.1.md">v0.9.1 说明</a> ·
   <a href="docs/V0.8.md">会话管理</a>
 </p>
 
@@ -36,11 +36,11 @@
 
 ### 核心特性
 
-- **多助手双向协作** — 任选两位或全选三位助手（最多 6 个协作方向），支持按方向独立选择模型与管理技能文件。
-- **分级权限与独立回审** — 支持 `read-only`、`on-request`（默认）、`workspace-write` 和 `full-access` 四档委派权限，以及一次独立回审（`review-once`）；Claude Code 默认只读，授权后可新建或编辑项目文件。
+- **多助手双向协作** — 默认三位助手支持 6 个协作方向，启用 OpenCode 2.6.7 后可达 12 个方向，支持按接收方选择模型、按协作方向管理技能文件。
+- **分级权限与独立回审** — 支持 `read-only`（默认）、`workspace-write` 和 `full-access` 三档委派权限（对话直接按所选权限执行），以及一次独立回审（`review-once`）；Claude Code 默认只读，授权后可新建或编辑项目文件。
 - **桌面端向导与技能管理** — 提供首次引导向导、CLI 与模型自动检测、技能一键安装 / 重装 / 卸载，以及系统托盘驻留。
 - **本地记录与隐私优先** — 本地 SQLite 存储，按工作目录与原始对话自动分组，支持导出 Markdown、环境变量脱敏过滤以及单轮 `--no-save` 跳过记录。
-- **桌面端与命令行** — Windows x64 便携包自带 .NET 运行时。macOS ARM64 和 Linux x64 提供同一套 Avalonia 桌面端的预览构建，详见[平台说明](docs/V0.9.0.md)。
+- **桌面端与命令行** — Windows x64 便携包自带 .NET 运行时。macOS ARM64 和 Linux x64 提供同一套 Avalonia 桌面端的预览构建，详见[平台说明](docs/V0.9.1.md)。
 
 ---
 
@@ -70,6 +70,24 @@
 | Claude Code | `/ask-codex 请复核项目说明。` | `~/.claude/skills/ask-codex` |
 | Claude Code | `/ask-antigravity 请检查测试。` | `~/.claude/skills/ask-antigravity` |
 
+### OpenCode 2.6.7（按需启用）
+
+OpenCode 默认关闭。在 **设置 → AI 连接** 勾选「发起协作」「接收任务」或同时勾选两项，保存后在 **技能管理** 安装相应技能。打开对应发起方的新会话即可使用。
+
+| 发起方 | 示例 |
+|---|---|
+| Codex | `$ask-opencode 请复核项目说明。` |
+| Antigravity 或 Claude Code | `/ask-opencode 请复核项目说明。` |
+| OpenCode | `使用技能 opencode-ask-codex 请复核项目说明。` |
+| OpenCode | `使用技能 opencode-ask-antigravity 请检查测试。` |
+| OpenCode | `使用技能 opencode-ask-claude 请复核设计方案。` |
+
+在 **AI 连接** 或首页技能卡片中打开模型选择器，可按供应商筛选、搜索完整 ID、手动输入 `provider/model` 或 `provider/model#variant`，也可恢复 OpenCode 默认模型。连接页的修改需保存，首页技能卡片的修改即时保存。同一接收方共用模型设置。模型列表和已配置凭据的供应商数分别显示，实际调用时才会验证可用性。
+
+OpenCode 仅接收只读任务。它发起的任务遵循接收方的权限设置。OpenCode 也会扫描 Claude 的技能目录，请使用 `~/.config/opencode/skills` 下的专用技能 `opencode-ask-*`。CLI 会在可用时自动读取 `OPENCODE_SESSION_ID` 用于分组和续聊。详见[协议与验证记录](docs/opencode-cli-probe.md)。
+
+OpenCode 作为接收方时，`--no-save` 跳过本轮本地记录。续聊时 OpenCode 仍可能保存本轮内容。若要单独提问并在结束后尝试删除临时会话，请同时使用 `--new-session --no-save`。删除协作历史时，AgentRally 会请求 OpenCode 删除对应的接收方会话及其子会话，保留发起方原对话。
+
 ---
 
 ## 功能配置与使用说明
@@ -78,11 +96,11 @@
 
 ![首次启动设置向导](docs/guide.png)
 
-1. **选择助手** — 任选两位或全选（新用户默认全选三位，升级保留原有选择），并可设置是否自动记录本机明文历史（默认开启）。更多角色和语言选项可在设置中随时调整。
+1. **选择助手** — 至少选择两位（新用户默认选中原有三位，升级保留原有选择），并可设置是否自动记录本机明文历史（默认开启）。更多角色和语言选项可在设置中随时调整。
 2. **环境与权限** — 自动检测所选助手的本机 CLI 状态（缺失 CLI 时可一键切为「仅作发起方」，Antigravity 支持透明确认的一键安装 CLI），并设置全局默认委派权限，点击 **保存并继续**。
 3. **安装与试用** — 切换发起方逐个安装或批量安装待处理技能，并可直接在卡片上切换模型与思考强度。点击 **完成** 不会自动安装。
 
-双向使用时，选两位助手可安装 2 个技能，选三位可安装 6 个。取消选择会保留已有技能文件、路径、模型和权限设置。点击 **完成** 或 **跳过向导** 后当前版本不再自动弹出；**稍后提醒**、按 `Esc` 或关闭窗口会保持待完成状态且不撤销已保存设置。随时可从 **技能管理 → 重新打开设置向导** 再次进入。
+双向使用时，选两位助手可安装 2 个技能，选三位可安装 6 个，选四位可安装 12 个。取消选择会保留已有技能文件、路径、模型和权限设置。点击 **完成** 或 **跳过向导** 后当前版本不再自动弹出；**稍后提醒**、按 `Esc` 或关闭窗口会保持待完成状态且不撤销已保存设置。随时可从 **技能管理 → 重新打开设置向导** 再次进入。
 
 > **任务栏与系统托盘** — 首次安装时，最小化会保留任务栏图标，点击 **×** 会将窗口隐藏到系统托盘。单击托盘图标或再次启动同一份程序可恢复窗口，右键单击托盘图标并选择 **退出** 可彻底关闭程序。
 >
@@ -97,7 +115,7 @@
 - 请先[安装 Claude Code CLI](https://code.claude.com/docs/en/setup)（Windows 请使用支持 `--safe-mode` 的原生 `claude.exe`）。使用账号时，在 CLI 中登录即可。
 - 使用第三方 API 时，文件编辑模式支持用户级 `~/.claude/settings.json`（或 `CLAUDE_CONFIG_DIR` 下的同名文件）中 `env` 里的 `ANTHROPIC_BASE_URL` 和配套的 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`。地址需使用 HTTPS 或本机回环 HTTP。若进程已指定上述任一变量或 `CLAUDE_CODE_OAUTH_TOKEN`，请在进程环境里配齐连接信息。AgentRally 仅将选定的连接和模型配置传给 Claude 子进程，不从项目配置读取凭据。
 - 检测使用 `auth status` 与无提问的初始化请求；模型列表来自本机 CLI，检测不可用时可跟随默认值或手动输入模型 ID / 别名。
-- 委派开发时，在向导第 2 步 **环境与权限** 或 **设置 → 协作设置** 将全局权限设为「按任务授权」，将 Claude Code 设为「跟随全局」（默认仅编辑文件），并在每个发起方安装或更新一次 `ask-claude`。例如在 Codex 中输入：`$ask-claude 请在 README.md 中补充启动命令，只修改这个文件。`
+- 委派开发时，在向导第 2 步 **环境与权限** 或 **设置 → 协作设置** 将全局权限设为「项目内读写」，将 Claude Code 设为「跟随全局」（默认仅编辑文件），并在每个发起方安装或更新一次 `ask-claude`。例如在 Codex 中输入：`$ask-claude 请在 README.md 中补充启动命令，只修改这个文件。`
 - 修改文件需要 Claude Code 2.1.314 或更高版本并支持受限参数。复核始终只读。未启用沙箱命令时，由发起方按授权执行测试。仅用于可信项目，运行项目脚本前请先检查改动。
 - **可选的 PowerShell 沙箱** — 在「协作设置」勾选「允许 Claude Code 在 Windows 沙箱内运行 PowerShell」，保存后在「技能管理」更新已有的 `ask-claude`，再开始新会话。仅适用于支持 [Windows 11 实验性沙箱接口](https://learn.microsoft.com/windows/win32/secauthz/createprocessinsandbox) 的 64 位系统，无需 WSL 或 Docker。只对可写任务提供 `mcp__agentrally__shell`（`writeMode: sandbox-shell`）。内置终端仍关闭，命令模式用 `--restricted` 和 `--strict-mcp-config` 加载专用工具，不使用会屏蔽该工具的 `--safe-mode`。
 - 命令及其子进程在 AppContainer 中运行，仅为本地项目目录额外授予读写权限，不授予网络能力。系统工具和系统允许的其他资源仍可能可读。每条命令限时 120 秒，最多返回 32 KiB 输出。依赖下载、用户缓存和目录链接可能不可用。缺少沙箱时只保留文件工具，启动失败时不会改用普通终端。可用 `dotnet run --project Checks -c Release -- --sandbox-test` 测试。
@@ -112,12 +130,11 @@
 
 | 委派权限 | `DelegationPermission` | 行为 |
 |---|---|---|
-| 只读复核 | `read-only` | 拒绝所有写入请求 |
-| 按任务授权（默认） | `on-request` | 仅当发起方传入 `--write` 时请求修改；技能依据用户明确指令决定，不再弹窗二次确认 |
-| 允许工作区修改 | `workspace-write` | 默认允许写入；纯咨询需显式传入 `--read-only` |
-| 完全访问权限 | `full-access` | 跟随全局的助手可以在项目外读写文件、运行命令和访问网络，可能无需逐次确认。 |
+| 仅只读（默认） | `read-only` | 只能查看当前项目并提出建议，不能修改文件或运行命令 |
+| 项目内读写 | `workspace-write` | 对话直接允许在当前项目内读写文件并在沙箱内运行命令，不触及项目外 |
+| 完全访问 | `full-access` | 对话直接允许读写项目内外的文件、运行命令并访问网络 |
 
-**高风险**　在「协作设置」选择「完全访问权限」并保存时，确认框会列出受影响的助手。设置对所有项目持续生效，可将单个助手限制为「只读复核」或「限于工作区权限」。切换后请新建会话，并在「技能管理」更新旧技能。只读请求、无项目对话和回审不会获得完全访问权限。
+**高风险**　在「协作设置」选择「完全访问」并保存时，确认框会列出受影响的助手。设置对所有项目持续生效，可将单个助手限制为「仅只读」或「限于项目内读写」。切换后请新建会话，并在「技能管理」更新旧技能。只读请求、无项目对话和回审不会获得完全访问权限。
 
 完全访问模式使用 Codex 的 `danger-full-access`、Antigravity 的 `always-proceed`（关闭终端沙箱）或 Claude Code 的 [`bypassPermissions`](https://code.claude.com/docs/en/permission-modes)（原生命令，不经过 AgentRally 沙箱）。系统、组织和工具策略仍可限制操作。变更清单和写入互斥只覆盖项目范围，无法追踪或回滚所有外部改动。
 
@@ -159,8 +176,8 @@ agent-rally-cli ask antigravity --write --task "修改 README.md 的安装步骤
 
 - 桌面端关闭时，记录仍由 CLI 自动写入；打开查看器时仅读取已有数据库，不会空建文件。
 - 侧栏以「文件夹 → 会话」两层结构展示（按工作目录自动归类，原始对话来源收至右侧标题与提示），多轮会话直接显示轮数与非完成状态。支持创建文件夹、拖拽整理、调整侧栏宽度、切换列表视图，以及按发起方 / 接收方 / 模型 / 权限类型（5 档 `Access`）组合筛选和搜索。
-- 右键左侧条目或悬停点击 **···** 可置顶、移动、复制链接或纯 ID、打开工作目录、导出 Markdown、重命名（`F2`）或删除（`Delete`）。删除文件夹保留会话；删除对话或整组对话会删除该范围内的全部本地记录（含筛选隐藏项），并同步清理被调用 AI 的对应原生会话资料（Codex 调用 `codex delete --force`，Antigravity 调用 `agy conversations clean --yes` 并清理 `~/.gemini/antigravity-cli/brain/<uuid>`，Claude Code 按精确 UUID 清理 `~/.claude` 下对应会话文件）；删除卡在「进行中」的记录不会中止运行中的任务，也不会因晚到回复而复活。以上操作均不影响发起方原对话、项目文件及已导出的 Markdown。
-- CLI 支持 `--from` 搭配 `--source-session UUID` 与 `--source-title "原始标题"` 用于本地分组；AgentRally 不会扫描助手的原生聊天数据库。
+- 右键左侧条目或悬停点击 **···** 可置顶、移动、复制链接或纯 ID、打开工作目录、导出 Markdown、重命名（`F2`）或删除（`Delete`）。删除文件夹保留会话；删除对话或整组对话会删除该范围内的全部本地记录（含筛选隐藏项），并同步清理被调用 AI 的对应原生会话资料（Codex 调用 `codex delete --force`，Antigravity 调用 `agy conversations clean --yes` 并清理 `~/.gemini/antigravity-cli/brain/<uuid>`，Claude Code 按精确 UUID 清理 `~/.claude` 下对应会话文件，OpenCode 调用 `opencode session delete --standalone <id>`）；删除卡在「进行中」的记录不会中止运行中的任务，也不会因晚到回复而复活。以上操作均不影响发起方原对话、项目文件及已导出的 Markdown。
+- CLI 支持 `--from` 搭配 `--source-session ID` 与 `--source-title "原始标题"` 用于本地分组；AgentRally 不会扫描助手的原生聊天数据库。
 
 ### 清空历史与卸载
 
@@ -169,7 +186,7 @@ agent-rally-cli ask antigravity --write --task "修改 README.md 的安装步骤
 1. 等待协作结束，退出其他便携版。需要留存的记录请先导出。
 2. 选择 **卸载与清理 → 选择清理项**。默认移除已配置的技能目录内由 AgentRally 管理的技能（含停用项）、固定入口和注册信息。手改文件和冲突路径会跳过。
 3. 设置和历史默认保留。按需勾选删除设置或清空当前历史，选择 **清理并退出** 并确认。退出后手动删除便携包文件，保留自己放入的文件。
-4. 如果程序无法启动，先从托盘退出并确认没有任务。在各助手技能目录中仅移除确认由本程序生成且未手改的 `ask-*/SKILL.md`。在配置根目录（默认 `%LOCALAPPDATA%\AgentRally\v1`，可由 `AGENT_RALLY_HOME` 指定）核对 `installation.json` 指向的 CLI，确认其他副本不再需要后移除该文件和 `bin\agent-rally.exe`。保留共享目录。更换过路径的用户还需检查原目录。
+4. 如果程序无法启动，先从托盘退出并确认没有任务。在各助手技能目录中仅移除确认由本程序生成且未手改的 `ask-*/SKILL.md` 和 `opencode-ask-*/SKILL.md`。在配置根目录（默认 `%LOCALAPPDATA%\AgentRally\v1`，可由 `AGENT_RALLY_HOME` 指定）核对 `installation.json` 指向的 CLI，确认其他副本不再需要后移除该文件和 `bin\agent-rally.exe`。保留共享目录。更换过路径的用户还需检查原目录。
 
 **设置 → 关于** 提供 GitHub、许可证和最新发布页入口。检查更新只打开浏览器。
 

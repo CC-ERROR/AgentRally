@@ -76,7 +76,7 @@ public partial class MainWindow
             0 when update => L("已保留原有选择。第 3 步请更新旧技能，启用固定入口。以后移动便携版后，打开新位置的 AgentRally 即可。",
                 "Your choices are preserved. Update older skills in step 3. After moving the portable app, open AgentRally in its new folder."),
             0 => L("任选两位助手即可协作，也可以全选。更多角色和语言选项可在设置中随时调整。",
-                "Choose any two or all three. You can fine-tune roles and language in Settings anytime."),
+                "Choose two or more assistants. You can fine-tune roles and language in Settings anytime."),
             1 => L("自动检测所选助手的命令行工具，并设置默认权限。细分权限与模型可在设置中调整。",
                 "AgentRally checks the selected CLIs and sets your default access policy. Fine-tune per assistant anytime in Settings."),
             _ => L("可以只安装一个方向。模型选择自动保存，随时可改。直接点「完成」不会安装技能。",
@@ -111,7 +111,7 @@ public partial class MainWindow
     {
         var all = AgentRegistry.All;
         var addSearchRow = AssistantSearch(all.Count, connections: false);
-        var cards = new UniformGrid { Columns = Math.Clamp(all.Count, 1, 3) };
+        var cards = new UniformGrid { Columns = all.Count == 4 ? 2 : Math.Clamp(all.Count, 1, 3) };
         Form.Children.Add(cards);
         var summary = Caption("", 13);
         summary.Margin = new Thickness(0, 10, 0, 4);

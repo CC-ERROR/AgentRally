@@ -19,15 +19,17 @@ static class CleanupChecks
             var vm = new WorkspaceViewModel { Home = home, CliPath = Environment.ProcessPath!, Find = (_, _) => null };
             vm.Load();
             var storage = Path.Combine(home, "custom");
-            vm.Draft = vm.Saved with { Storage = storage };
+            vm.Draft = vm.Saved.Update("opencode", new() { HostEnabled = true, TargetEnabled = true }) with { Storage = storage };
             vm.Save();
             var skills = vm.Skills();
             foreach (var skill in skills) skill.Install();
             File.AppendAllText(skills[0].FileName, "custom");
             var foreign = skills[1] with { Executable = Path.Combine(home, "another", "agent-rally.exe") };
             ManagedSkill.Install(foreign.Root, foreign.Name, foreign.Render(), true);
-            vm.Draft = vm.Saved.Update("claude", new());
+            vm.Draft = vm.Saved.Update("claude", new()).Update("opencode", new());
             vm.Save();
+            Check(vm.DisabledSkills().Count(s => s.Source == "opencode" || s.Target == "opencode") == 6,
+                "all six OpenCode skills remain removable after opt-out");
             using (var db = new History(storage))
             {
                 db.Save(new Turn("a", "codex", "s", home, 1, "q", "a", "已完成", Write: true, SourceSessionTitle: "title"));
@@ -275,12 +277,20 @@ static class CleanupChecks
                     Source: "codex", SourceSessionId: hostOriginId);
                 var claudeTurn = new Turn(Guid.NewGuid().ToString(), "claude", claudeTurnId, root, 30, "q3", "a3", "已完成",
                     Source: "codex", SourceSessionId: hostOriginId);
+                var oc = new Turn(Guid.NewGuid().ToString(), "opencode", "ses_Case01", root, 40, "q4", "a4", "已完成",
+                    Source: "codex", SourceSessionId: hostOriginId);
+                var ocSource = codexTurn with { Key = Guid.NewGuid().ToString(), Session = Guid.NewGuid().ToString(),
+                    Source = "opencode", SourceSessionId = "ses_HostOnly" };
 
                 using (var db = new History(homeDir))
                 {
                     db.Save(codexTurn);
                     db.Save(agyTurn);
                     db.Save(claudeTurn);
+                    db.Save(oc);
+                    db.Save(oc with { Key = Guid.NewGuid().ToString(), Started = 41 });
+                    db.Save(oc with { Key = Guid.NewGuid().ToString(), Session = "ses_case01", Started = 42 });
+                    db.Save(ocSource);
                 }
 
                 var vm = new WorkspaceViewModel
@@ -304,15 +314,20 @@ static class CleanupChecks
 
                 // Clear history removes remaining DB rows, cleans Claude files, and reports missing Antigravity CLI cleanly
                 var outcome = vm.CleanUpAsync(false, false, true).GetAwaiter().GetResult();
+                var ocDeletes = File.ReadAllLines(cleanLog + ".opencode").Order(StringComparer.Ordinal);
+                Check(ocDeletes.SequenceEqual(["session delete --standalone ses_Case01", "session delete --standalone ses_case01"]) &&
+                    !File.ReadAllText(cleanLog).Contains(ocSource.SourceSessionId),
+                    "OpenCode cleanup deduplicates exact IDs only and preserves source conversations");
                 Check(History.ReadExisting(homeDir).Count == 0 &&
                     !File.Exists(Path.Combine(projDir, claudeTurnId + ".jsonl")) &&
                     File.Exists(Path.Combine(projDir, hostOriginId + ".jsonl")) &&
                     outcome.NativeFailures.Count == 1 &&
                     outcome.NativeFailures[0].Target == "antigravity" &&
                     outcome.NativeFailures[0].Session == agyId,
-                    "CleanUpAsync clears DB, removes Claude native files, preserves host chat, and reports missing CLI");
+                    "CleanUpAsync clears DB, removes Claude native files, preserves host chat, and reports missing CLI: " +
+                    string.Join(", ", outcome.NativeFailures));
             }
-            Console.WriteLine("PASS native session cleanup across Codex, Antigravity and Claude Code");
+            Console.WriteLine("PASS native session cleanup across all four assistants");
         }
         finally
         {

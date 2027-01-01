@@ -154,6 +154,17 @@ try
     }
     var review = options.ContainsKey("--review");
     var source = options.GetValueOrDefault("--from", Environment.GetEnvironmentVariable("AGENT_RALLY_CLIENT") ?? "");
+    // OpenCode can also load Claude's skills. Never attribute such a call to Claude.
+    if (Environment.GetEnvironmentVariable("OPENCODE") == "1" &&
+        Environment.GetEnvironmentVariable("OPENCODE_SESSION_ID") is { Length: > 0 } hostSession &&
+        AgentRegistry.ValidSourceSession("opencode", hostSession))
+    {
+        if (source.Length > 0 && source != "opencode")
+            throw new ArgumentException("Wrong skill for OpenCode. Use an opencode-ask-* skill with --from opencode.");
+        if (options.TryGetValue("--source-session", out var claimed) && claimed != hostSession)
+            throw new ArgumentException("The --source-session ID does not match the current OpenCode session.");
+        source = "opencode";
+    }
     var origin = options.TryGetValue("--source-session", out var explicitOrigin) ? explicitOrigin :
         (source.Length > 0 && AgentRegistry.TryGet(source, out var sourceAdapter) ? sourceAdapter!.ReadSourceSessionFromEnvironment() : null) ?? "";
     var originTitle = options.GetValueOrDefault("--source-title", "").Trim();
@@ -183,7 +194,7 @@ try
     var write = Delegation.ResolveWrite(settings, options.ContainsKey("--write"), standalone || options.ContainsKey("--read-only"), review);
     if (write && !settings.AllowsEdits(adapter))
     {
-        if (!adapter.CanEdit && (options.ContainsKey("--write") || review))
+        if (adapter.Id == "antigravity" && !adapter.CanEdit && (options.ContainsKey("--write") || review))
             throw new InvalidOperationException("Windows sandbox support unavailable. Use --read-only for Antigravity.");
         if (options.ContainsKey("--write") || review) throw new InvalidOperationException(adapter.Name + " is read-only. Check delegation permissions in AgentRally.");
         write = false;
@@ -247,6 +258,18 @@ try
         result = await Delegation.Execute(turn, settings with { AutoSave = save }, review, userStop.Token);
         turn = result.Turn;
         save = db?.Save(turn, requireExisting: true) == true;
+        // The desktop may have deleted the pending row before the new native ID was known.
+        if (db != null && !save && adapter is OpenCode && session.Length == 0 && turn.Session.Length > 0)
+        {
+            var failures = await Runner.DeleteNativeSessionsAsync([new(turn.Target, turn.Session)], settings);
+            if (failures.Count > 0)
+            {
+                var detail = $"Could not delete OpenCode session {turn.Session}: {failures[0].Reason}";
+                result = result with { Error = (result.Error + " " + detail).Trim(), ErrorCode = result.ErrorCode ?? "cleanup" };
+                turn = turn with { Answer = (turn.Answer + "\n" + detail).Trim() };
+            }
+            else turn = turn with { Session = "" };
+        }
     }
     finally
     {

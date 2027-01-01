@@ -348,7 +348,7 @@ public static partial class Replies
                     tool = name switch
                     {
                         "Bash" or "PowerShell" or "command" or "run_command" => $"shell command ({name})",
-                        "Read" or "Glob" or "Grep" => $"file request ({name})",
+                        "Read" or "Glob" or "Grep" or "read_file" or "find_by_name" or "grep_search" or "list_dir" => $"file request ({name})",
                         _ => tool
                     };
             }

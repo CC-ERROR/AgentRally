@@ -61,9 +61,10 @@ public sealed class WorkspaceViewModel : ObservableObject
 
     SkillSetup[] AllSkills()
     {
-        var all = new Preferences();
+        // Previously installed skills remain removable even for opt-in assistants.
+        var all = Saved;
         foreach (var a in Assistants.All)
-            all = all.Update(a.Id, a.Defaults with { SkillsRoot = Saved.For(a.Id).SkillsRoot });
+            all = all.Update(a.Id, Saved.For(a.Id) with { HostEnabled = a.CanHost, TargetEnabled = a.Callable });
         return SkillSetup.For(all, Home, SkillEntry);
     }
 

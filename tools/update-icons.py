@@ -11,7 +11,7 @@ import resvg_py
 
 VERSION = "1.107.0"
 SHA512 = "eCcev8PGmtOMm67S/bzLHM/XH9XOMbdv5PW8h2gfpT7O81DbD+dz+91+I5P9YPS1HdLXViXFsHZH/jUBBvJNcA=="
-ICONS = {"codex": "openai", "antigravity": "antigravity-color", "claude": "claude-color"}
+ICONS = {"codex": "openai", "antigravity": "antigravity-color", "claude": "claude-color", "opencode": "opencode"}
 ROOT = Path(__file__).resolve().parents[1]
 URL = f"https://registry.npmjs.org/@lobehub/icons-static-svg/-/icons-static-svg-{VERSION}.tgz"
 
@@ -33,8 +33,8 @@ def refresh():
         for agent, name in ICONS.items():
             svg = archive.extractfile(f"package/icons/{name}.svg").read()
             artwork = svg.decode()
-            if name == "openai":
-                # Keep the black knot visible on dark and light surfaces.
+            if name in ("openai", "opencode"):
+                # Keep dark monochrome logos visible on both themes.
                 artwork = artwork.replace('width="1em"', 'width="20"').replace('height="1em"', 'height="20"')
                 artwork = (
                     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">'

@@ -102,6 +102,8 @@ internal sealed class ConversationTree
             }
             locations[item.Group] = folder;
             var id = item.SourceLink;
+            if (id == "" && item.Source != "" && AgentRegistry.ValidSourceSession(item.Source, item.SourceSessionId))
+                id = "source:" + item.Source + ":" + item.SourceSessionId;
             if (id == "" && item.SourceSessionTitle != "") id = "single:" + item.Group;
             origins[item.Group] = id;
         }

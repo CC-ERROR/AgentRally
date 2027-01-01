@@ -35,7 +35,7 @@ public static class Runner
         if (OperatingSystem.IsWindows()) name += ".exe";
         paths = paths.Concat(assistant.ExtraFolders());
         return paths.Where(Path.IsPathFullyQualified)
-            .Select(x => Path.Combine(x, name)).FirstOrDefault(IsExecutable);
+            .Select(x => Path.Combine(x, name)).Concat(assistant.ExtraExecutables()).FirstOrDefault(IsExecutable);
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -165,14 +165,19 @@ public static class Runner
     {
         userStop.ThrowIfCancellationRequested();
         var exe = Find(t.Target, settings) ?? throw new FileNotFoundException($"Cannot find {t.Target} CLI. Run doctor.");
-        var info = Prepare(t, exe, settings, review);
         var adapter = Assistants.Get(t.Target);
-        if (t.Write) await adapter.CheckWriteAsync(exe, userStop);
+        var allocated = t.Session.Length == 0 ? adapter.AllocateSessionId() : "";
+        var expected = allocated.Length > 0 ? allocated : t.Session;
+        var info = Prepare(allocated.Length > 0 ? t with { Session = allocated } : t, exe, settings, review);
+        // Preflight sees the original request so a new ID is never treated as a resume.
+        await adapter.CheckRunAsync(exe, t, userStop);
         userStop.ThrowIfCancellationRequested();
         using var p = Process.Start(info) ?? throw new IOException("Could not start CLI.");
         await using var idle = new IdleWatch(settings.IdleTimeoutMinutes, userStop, clock ?? TimeProvider.System);
         var cancel = idle.Token;
-        var captured = new ProviderStream(adapter.CreateStreamParser());
+        var parser = adapter.CreateStreamParser();
+        var captured = new ProviderStream(parser);
+        bool cleanupOnFailure = allocated.Length > 0;
         var stdout = captured.Read(p.StandardOutput, idle);
         try
         {
@@ -188,9 +193,19 @@ public static class Runner
             if (!captured.Complete && captured.RequiresCompletionSignal && !captured.Failed)
                 throw new InvalidDataException($"{adapter.Name} stream ended before completion.");
             var (id, answer) = adapter.Parse(output);
-            if (t.Session.Length > 0 && t.Session != id) throw new InvalidDataException("Unexpected session ID.");
+            if (expected.Length > 0 && expected != id) throw new InvalidDataException("Unexpected session ID.");
             if (t.Session.Length == 0 && (t.Ephemeral || review || !settings.AutoSave) && id.Length > 0)
-                await adapter.CleanupEphemeralSessionAsync(exe, id, CancellationToken.None);
+            {
+                cleanupOnFailure = false;
+                try { await adapter.CleanupEphemeralSessionAsync(exe, id, CancellationToken.None); }
+                catch (IOException ex) when (allocated.Length > 0)
+                {
+                    ex.Data["uncleaned_session"] = allocated;
+                    throw;
+                }
+                // A saved project-free chat has no remaining native session to resume.
+                if (allocated.Length > 0 && t.Ephemeral) id = "";
+            }
             return t with { Session = id, Answer = answer, ActualModel = adapter.ReportedModel(output), State = "已完成" };
         }
         catch (Exception ex)
@@ -207,6 +222,16 @@ public static class Runner
                 : cancel.IsCancellationRequested ? new TimeoutException(settings.InterfaceLanguage() == "zh-CN"
                     ? $"助手连续 {settings.IdleTimeoutMinutes} 分钟无进度，已停止。"
                     : $"Stopped after {settings.IdleTimeoutMinutes} minutes without progress.") : ex;
+            // Never delete an ID supplied by the event stream or an existing conversation.
+            if (cleanupOnFailure)
+            {
+                try { await adapter.CleanupEphemeralSessionAsync(exe, allocated, CancellationToken.None); }
+                catch (IOException cleanupError)
+                {
+                    failure.Data["cleanup"] = cleanupError.Message;
+                    failure.Data["uncleaned_session"] = allocated;
+                }
+            }
             // Only retain a verified assistant response, never raw protocol events or stderr.
             var interrupted = captured.Output;
             if (interrupted.Length > 0)
@@ -214,14 +239,15 @@ public static class Runner
                 try
                 {
                     var (id, answer) = adapter.Parse(interrupted);
-                    if (t.Session.Length == 0 || t.Session == id) failure.Data["partial"] = answer;
+                    if (expected.Length == 0 || expected == id) failure.Data["partial"] = answer;
                 }
                 catch (InvalidDataException parseError)
                 {
                     if (parseError.Data["partial"] is string text) failure.Data["partial"] = text;
                 }
             }
-            else if (captured.PartialText.Length > 0 && failure is not CliException { Code: "denied" })
+            else if (captured.PartialText.Length > 0 && failure is not CliException { Code: "denied" } &&
+                (expected.Length == 0 || parser.SessionId.Length == 0 || expected == parser.SessionId))
                 failure.Data["partial"] = captured.PartialText;
             if (failure != ex) throw failure;
             throw;

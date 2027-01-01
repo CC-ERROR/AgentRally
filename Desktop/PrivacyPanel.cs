@@ -78,7 +78,7 @@ public partial class MainWindow
             (history ? "\n" + L("同时清空当前历史记录及对应的被调用方原生会话。", "Also clear current history and corresponding recipient native sessions.") : ""), danger: true)) return;
         if (history && !await ConfirmDialogAsync(title, L("永久清空下列数据库中的全部对话、别名、置顶和分类（包括筛选隐藏项），并同步清理对应的被调用方原生会话？此操作无法撤销，不影响发起方原对话及项目文件。",
             "Permanently clear all conversations, aliases, favorites and folders (including filtered items) in this database, and remove corresponding recipient native sessions? This cannot be undone. Original host chats and project files are unaffected.") +
-            "\n\n" + Path.Combine(current.DataDirectory(), "AgentRally.db"), danger: true)) return;
+            OpenCodeDeletionNote + "\n\n" + Path.Combine(current.DataDirectory(), "AgentRally.db"), danger: true)) return;
 
         cleaning = true;
         ToolTip.SetTip(ErrorText, null);

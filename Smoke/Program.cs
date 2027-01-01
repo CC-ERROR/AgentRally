@@ -7,6 +7,7 @@ using System.Text.Json;
 const string id = "42b83b1c-f69c-4a48-90e5-dc10f3926509";
 const string task = "Review '文件' & $HOME\nsecond line";
 Console.OutputEncoding = Console.InputEncoding = new UTF8Encoding(false);
+if (args.FirstOrDefault() is "run" or "session") return OpenCodeSmoke.Provider(args, task);
 if (args is ["--sleep-child"]) { Thread.Sleep(15000); return 0; }
 if (args is ["--version"])
 {
@@ -23,7 +24,9 @@ if (args.FirstOrDefault() is "exec" or "--output-format" or "-p")
 {
     bool codex = args[0] == "exec";
     bool claude = args[0] == "-p";
-    if (Environment.GetEnvironmentVariable("GITHUB_TOKEN") != null ||
+    if (Environment.GetEnvironmentVariable("OPENCODE_SESSION_ID") != null ||
+        Environment.GetEnvironmentVariable("OPENCODE") != null ||
+        Environment.GetEnvironmentVariable("GITHUB_TOKEN") != null ||
         Environment.GetEnvironmentVariable("NPM_TOKEN") != null ||
         Environment.GetEnvironmentVariable("OPENAI_API_KEY") != null ||
         (!claude && Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY") != null) ||
@@ -182,6 +185,7 @@ try
         foreach (var key in new[] { "GITHUB_TOKEN", "NPM_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY" })
             info.Environment[key] = "test-only";
         info.Environment["AGENT_RALLY_CLAUDE"] = info.Environment["AGENT_RALLY_AGY"] = info.Environment["AGENT_RALLY_CODEX"] = Environment.ProcessPath!;
+        info.Environment["AGENT_RALLY_OPENCODE"] = Environment.ProcessPath!;
         if (options.Contains("--test-nested")) { info.ArgumentList.Remove("--test-nested"); info.Environment["AGENT_RALLY_DEPTH"] = "1"; }
         else info.Environment.Remove("AGENT_RALLY_DEPTH");
         using var p = Process.Start(info)!;
@@ -201,11 +205,15 @@ try
     }
 
     Environment.SetEnvironmentVariable("AGENT_RALLY_LANG", "zh");
+    Environment.SetEnvironmentVariable("OPENCODE", null);
+    Environment.SetEnvironmentVariable("OPENCODE_SESSION_ID", null);
     Check(Run(true, "doctor").Contains("Smoke"), "executable overrides");
     using (var initial = JsonDocument.Parse(Run(true, "providers", "--json")))
     {
         var assistants = initial.RootElement.GetProperty("providers").EnumerateArray().ToArray();
-        Check(assistants.Length == 3 && assistants.All(a => a.GetProperty("host").GetBoolean() && a.GetProperty("target").GetBoolean()),
+        Check(assistants.Length == 4 && assistants.All(a => a.GetProperty("id").GetString() == "opencode"
+            ? !a.GetProperty("host").GetBoolean() && !a.GetProperty("target").GetBoolean()
+            : a.GetProperty("host").GetBoolean() && a.GetProperty("target").GetBoolean()),
             "three active assistants on first launch");
     }
     Check(Run(true, "language").Trim() == "zh-CN", "new profile follows interface");
@@ -315,9 +323,12 @@ try
                 Check(!diffDirDoc.RootElement.GetProperty("resumed").GetBoolean(),
                     "resume-last falls back to new session for different directory");
 
+            var rlSettings = Path.Combine(root.FullName, "history", "settings.json");
+            File.WriteAllText(rlSettings, """{"Version":2,"DelegationPermission":"workspace-write"}""");
             Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", Guid.NewGuid().ToString());
             var escalated = Run(true, "ask", "codex", "--from", "antigravity", "--source-session", originOne,
                 "--cwd", rlFolder.FullName, "--task", task, "--write", "--resume-last", "--json");
+            File.Delete(rlSettings);
             using (var escDoc = JsonDocument.Parse(escalated))
                 Check(!escDoc.RootElement.GetProperty("resumed").GetBoolean() &&
                     escDoc.RootElement.GetProperty("access").GetString() == "workspace-write",
@@ -337,6 +348,7 @@ try
         finally { Environment.SetEnvironmentVariable("AGENT_RALLY_TEST_SESSION", null); }
     }
     var settings = Path.Combine(root.FullName, "history", "settings.json");
+    OpenCodeSmoke.Verify(settings, cleanLog, task, Run, Check);
     Environment.SetEnvironmentVariable("AGENT_RALLY_LANG", null);
     File.WriteAllText(settings, """{"Version":2,"Language":"en"}""");
     Check(Run(true, "language").Trim() == "en", "default communication language follow interface");
@@ -391,7 +403,7 @@ try
     string Ask(bool ok, string target, params string[] flags) =>
         Run(ok, ["ask", target, "--task", task, "--cwd", project.FullName, "--json", "--from", target == "codex" ? "antigravity" : "codex", ..flags]);
     Check(Run(false, "ask", "claude", "--task", task).Contains("disabled"), "explicit two-assistant profile keeps Claude off");
-    File.WriteAllText(settings, """{"Version":2,"NestedDelegation":"review-once","Providers":{"claude":{"HostEnabled":true,"TargetEnabled":true}}}""");
+    File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"workspace-write","NestedDelegation":"review-once","Providers":{"claude":{"HostEnabled":true,"TargetEnabled":true}}}""");
     string[] names = ["codex", "antigravity", "claude"];
     foreach (var from in names)
         foreach (var to in names)
@@ -401,9 +413,9 @@ try
     Check(Run(false, "ask", "codex", "--task", task, "--write", "--review", "--reviewer", "codex", "--cwd", project.FullName)
         .Contains("reviewer") && !File.Exists(edited), "review blocked before modifying");
     Check(Ask(false, "claude", "--write").Contains("read-only"), "Claude write rejected");
-    const string files = """{"Version":2,"NestedDelegation":"review-once","Providers":{"claude":{"HostEnabled":true,"TargetEnabled":true,"AccessLimit":"file-edit"}}}""";
+    const string files = """{"Version":2,"DelegationPermission":"workspace-write","NestedDelegation":"review-once","Providers":{"claude":{"HostEnabled":true,"TargetEnabled":true,"AccessLimit":"file-edit"}}}""";
     File.WriteAllText(settings, files);
-    Check(Run(true, "language", "--json").Contains("file-edit") && Ask(true, "claude").Contains("read-only"), "Claude file edits need per-task authorization");
+    Check(Run(true, "language", "--json").Contains("file-edit") && Ask(true, "claude", "--read-only").Contains("read-only"), "Claude file edits allow explicit read-only");
     Check(Ask(false, "claude", "--write", "--resume", id).Contains("Resume"), "deny upgrading Claude session");
     foreach (var version in new[] { "2.1.313 (Claude Code)", "unknown", "2.1.358 (unrelated)" })
     {
@@ -418,32 +430,35 @@ try
     Check(Run(true, "ask", "claude", "--from", "antigravity", "--write", "--task", task, "--cwd", project.FullName, "--no-save", "--json")
         .Contains("file-edit") && File.Exists(edited), "Antigravity delegates Claude edits");
     File.Delete(edited);
-    File.WriteAllText(settings, files.Insert(1, "\"DelegationPermission\":\"read-only\","));
+    File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"read-only","NestedDelegation":"disabled","Providers":{"claude":{"HostEnabled":true,"TargetEnabled":true,"AccessLimit":"file-edit"}}}""");
     Check(Ask(false, "claude", "--write").Contains("disabled") && !File.Exists(edited), "global ceiling overrides Claude edits");
-    File.WriteAllText(settings, files.Insert(1, "\"DelegationPermission\":\"workspace-write\","));
+    File.WriteAllText(settings, files);
     Check(Ask(true, "claude", "--read-only").Contains("read-only") && !File.Exists(edited), "explicit Claude read only");
     Check(Ask(true, "claude").Contains("file-edit") && File.Exists(edited), "global edits still file only");
     File.Delete(edited);
     File.WriteAllText(settings, files);
     Check(Run(false, "ask", "codex", "--write", "--review", "--task", task).Contains("reviewer"), "no implicit reviewer");
-    Check(Run(true, "ask", "claude", "--task", task, "--cwd", project.FullName, "--from", "codex", "--save").Contains(id), "save Claude session");
-    Check(Run(true, "ask", "claude", "--task", task, "--cwd", project.FullName, "--from", "codex", "--resume", id).Contains("resumed"), "Claude resume");
-    Check(Run(false, "ask", "claude", "--task", task, "--cwd", project.FullName, "--from", "antigravity", "--resume", id).Contains("Resume"), "reject different caller");
+    Check(Run(true, "ask", "claude", "--task", task, "--cwd", project.FullName, "--from", "codex", "--read-only", "--save").Contains(id), "save Claude session");
+    Check(Run(true, "ask", "claude", "--task", task, "--cwd", project.FullName, "--from", "codex", "--read-only", "--resume", id).Contains("resumed"), "Claude resume");
+    Check(Run(false, "ask", "claude", "--task", task, "--cwd", project.FullName, "--from", "antigravity", "--read-only", "--resume", id).Contains("Resume"), "reject different caller");
     Check(Run(true, "ask", "codex", "--task", task, "--from", "claude", "--write", "--review", "--cwd", project.FullName, "--no-save")
         .Contains("claude reviewed"), "independent caller review");
     Check(Run(true, "ask", "codex", "--task", task, "--from", "antigravity", "--write", "--review", "--reviewer", "claude", "--cwd", project.FullName, "--no-save")
         .Contains("claude reviewed"), "explicit third-party review");
-    File.WriteAllText(settings, """{"Version":2,"Providers":{"codex":{"TargetEnabled":true,"AccessLimit":"read-only"},"antigravity":{"HostEnabled":false}}}""");
+    File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"workspace-write","Providers":{"codex":{"TargetEnabled":true,"AccessLimit":"read-only"},"antigravity":{"HostEnabled":false}}}""");
     Check(Run(false, "ask", "codex", "--task", task, "--from", "antigravity").Contains("Caller disabled"), "disabled caller rejected");
     Check(Run(false, "ask", "codex", "--task", task, "--write").Contains("read-only"), "per-target edit ceiling");
     File.Delete(edited);
     File.WriteAllText(settings, """{"Version":2}""");
-    Check(Ask(true, "codex").Contains("read-only") && !File.Exists(edited), "on-request defaults to read only");
+    Check(Ask(true, "codex").Contains("read-only") && !File.Exists(edited), "default permission is read only");
+    File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"on-request","NestedDelegation":"review-once"}""");
+    Check(Ask(true, "codex").Contains("read-only") && Ask(false, "codex", "--write").Contains("disabled") && !File.Exists(edited), "legacy on-request migrates to read only");
+    File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"workspace-write"}""");
     Check(Ask(false, "codex", "--write", "--review").Contains("review-once"), "disabled review blocked before write");
     Check(Ask(false, "antigravity", "--write", "--read-only").Contains("either"), "conflicting flags blocked");
     File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"read-only"}""");
     Check(Ask(false, "codex", "--write").Contains("disabled") && !File.Exists(edited), "read-only ceiling");
-    File.WriteAllText(settings, """{"Version":2,"NestedDelegation":"review-once"}""");
+    File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"workspace-write","NestedDelegation":"review-once"}""");
     Check(Ask(false, "codex", "--test-nested", "--write").Contains("Nested delegation"), "direct recursion blocked");
     using var platform = JsonDocument.Parse(Run(true, "doctor", "--json"));
     bool agyWrites = platform.RootElement.GetProperty("agyPlatformAllowsEdits").GetBoolean();
@@ -454,15 +469,15 @@ try
             Check(Ask(false, target, "--write").Contains("sandbox support unavailable"), "Windows without sandbox blocks Antigravity writes");
             continue;
         }
-        using var change = JsonDocument.Parse(Ask(true, target, "--write", "--review"));
+        using var change = JsonDocument.Parse(Ask(true, target, "--review"));
         var data = change.RootElement;
         Check(data.GetProperty("answer").GetString()!.Contains(target == "codex" ? "agy reviewed" : "codex reviewed") &&
             data.GetProperty("changes").EnumerateArray().Any(c => c.GetString()!.Contains("example.txt")), target + " workspace edit and opposite read-only review");
         var session = data.GetProperty("session_id").GetString()!;
-        Check(Ask(false, target, "--resume", session).Contains("access mode"), "resume cannot inherit writes");
-        Check(Ask(true, target, "--resume", session, "--write").Contains("edited"), "explicit write resume");
+        Check(Ask(false, target, "--read-only", "--resume", session).Contains("access mode"), "resume cannot downgrade write session");
+        Check(Ask(true, target, "--resume", session).Contains("edited"), "workspace-write resume inherits configured access");
     }
-    File.WriteAllText(settings, files.Insert(1, "\"DelegationPermission\":\"full-access\","));
+    File.WriteAllText(settings, """{"Version":2,"DelegationPermission":"full-access","NestedDelegation":"review-once","Providers":{"claude":{"HostEnabled":true,"TargetEnabled":true,"AccessLimit":"file-edit"}}}""");
     foreach (var target in names)
     {
         using var result = JsonDocument.Parse(Ask(true, target, "--no-save", "--review"));

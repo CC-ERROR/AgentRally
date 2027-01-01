@@ -10,7 +10,7 @@ public static class Assistants
     public static string Display(string id) => AgentRegistry.Display(id);
 }
 
-public enum DiscoveryProtocol { Manual, CodexAppServer, AgyModels, ClaudeControl }
+public enum DiscoveryProtocol { Manual, CodexAppServer, AgyModels, ClaudeControl, OpenCodeModels }
 
 public abstract class Assistant(string id, string name, string command, string skills, string installUrl) : IAgentAdapter
 {
@@ -33,6 +33,9 @@ public abstract class Assistant(string id, string name, string command, string s
     public string Name => name;
     // Keep installed skill templates stable when the display name changes.
     internal virtual string SkillProgramName => Name;
+    internal virtual string SkillPrefix => "ask-";
+    internal virtual string SkillSessionLabel => "UUID";
+    internal virtual string SkillHostHint => "";
     public string Command => command;
     public string EnvKey => "AGENT_RALLY_" + command.ToUpperInvariant();
     public string InstallUrl => installUrl;
@@ -62,6 +65,10 @@ public abstract class Assistant(string id, string name, string command, string s
     public string EditAccessLimit => FileEditsOnly ? "file-edit" : "inherit";
     public string EditMode => FileEditsOnly ? "file-edit" : "workspace-write";
     public virtual Task CheckWriteAsync(string exe, CancellationToken token) => Task.CompletedTask;
+    // A provider that accepts client-assigned IDs can be cleaned up even before its first event.
+    internal virtual string AllocateSessionId() => "";
+    internal virtual Task CheckRunAsync(string exe, Turn turn, CancellationToken token) =>
+        turn.Write ? CheckWriteAsync(exe, token) : Task.CompletedTask;
     public virtual Task CleanupEphemeralSessionAsync(string exe, string sessionId, CancellationToken token) => Task.CompletedTask;
     public virtual Task<string?> DeleteNativeSessionAsync(string? exe, string sessionId, CancellationToken token) => Task.FromResult<string?>(null);
     protected static bool IsEphemeral(Turn t, Preferences settings, bool review) =>
@@ -73,6 +80,7 @@ public abstract class Assistant(string id, string name, string command, string s
     public virtual bool CanResume => true;
     public virtual IReadOnlyList<string> EffortLevels => [];
     public virtual IEnumerable<string> ExtraFolders() => [];
+    internal virtual IEnumerable<string> ExtraExecutables() => [];
     public virtual string SessionLink(string sessionId) =>
         sessionId.Length == 0 || DeepLinkTemplate.Length == 0 ? "" : DeepLinkTemplate.Replace("{id}", Uri.EscapeDataString(sessionId));
     public virtual string? ReadSourceSessionFromEnvironment() =>
@@ -128,7 +136,8 @@ public abstract class Assistant(string id, string name, string command, string s
     {
         if (t.Effort.Length > 0) Add(info, "--effort", t.Effort);
     }
-    protected async Task<string?> RunCleanupCommandAsync(string? exe, string[] args, CancellationToken token, bool ignoreNotFound = false)
+    protected async Task<string?> RunCleanupCommandAsync(string? exe, string[] args, CancellationToken token,
+        bool ignoreNotFound = false, string? missingSessionMessage = null)
     {
         if (string.IsNullOrWhiteSpace(exe)) return "CLI not found";
         var info = Runner.CliStartInfo(exe, Id);
@@ -151,6 +160,7 @@ public abstract class Assistant(string id, string name, string command, string s
             var stderr = await stderrTask.ConfigureAwait(false);
             if (p.ExitCode == 0) return null;
             var combined = (stderr + "\n" + stdout).Trim();
+            if (combined == missingSessionMessage) return null;
             if (ignoreNotFound && combined.Contains("not found", StringComparison.OrdinalIgnoreCase)) return null;
             var detail = Replies.ExtractStderrError(stderr);
             if (string.IsNullOrWhiteSpace(detail)) detail = Replies.ExtractStderrError(stdout);

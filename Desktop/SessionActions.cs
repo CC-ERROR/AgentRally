@@ -9,6 +9,8 @@ namespace Desktop;
 public partial class MainWindow
 {
     internal ContextMenu? ActiveRowMenu { get; private set; }
+    string OpenCodeDeletionNote => L("\n删除 OpenCode 接收方会话时，其子会话也会一并删除。",
+        "\nDeleting an OpenCode recipient session also deletes its child sessions.");
 
     void ShowActions(LibraryRow row, Control anchor)
     {
@@ -39,6 +41,16 @@ public partial class MainWindow
             return entry;
         }
         void Sep() => menu.Items.Add(new Separator());
+        void AddSourceCopy(Turn? turn, MenuItem? parent = null)
+        {
+            if (turn is { Source: "opencode" } && AgentRegistry.ValidSourceSession(turn.Source, turn.SourceSessionId))
+                Add(L("复制原始对话 ID", "Copy source ID"), () => CopyText(turn.SourceSessionId), parent: parent);
+            else
+            {
+                var link = turn?.SourceLink ?? "";
+                Add(L("复制原始对话链接", "Copy source link"), () => CopyText(link), link != "", parent);
+            }
+        }
 
         if (row.Kind == RowType.Pinned || row.Key == ConversationTree.Inbox)
         {
@@ -64,7 +76,7 @@ public partial class MainWindow
         {
             var copy = Add(L("复制", "Copy"));
             Add(L("复制对话链接", "Copy conversation link"), () => CopyText(item.SessionLink), item.SessionLink != "", copy);
-            Add(L("复制原始对话链接", "Copy source link"), () => CopyText(item.SourceLink), item.SourceLink != "", copy);
+            AddSourceCopy(item, copy);
             Add(L("复制纯 ID", "Copy ID only"), () => CopyText(item.Session), item.Session != "", copy);
             Add(L("复制为 Markdown", "Copy as Markdown"), () => CopyText(History.Markdown(item, vm.LoadFullSession(item))), true, copy);
             Add(L("复制全部对话内容", "Copy full conversation"), () =>
@@ -81,8 +93,7 @@ public partial class MainWindow
         }
         else if (row.Kind == RowType.Origin)
         {
-            var origin = vm.Tree.Members(row).FirstOrDefault()?.SourceLink ?? "";
-            Add(L("复制原始对话链接", "Copy source link"), () => CopyText(origin), origin != "");
+            AddSourceCopy(vm.Tree.Members(row).FirstOrDefault());
         }
         else
         {
@@ -212,6 +223,7 @@ public partial class MainWindow
         var totalTurns = members.Sum(m => vm.SessionTurnCount(m.Group));
         var message = L($"永久删除「{row.Title}」（{members.Length} 个协作会话，共 {totalTurns} 轮问答），并同步清理被调用 AI 的原生会话记录？包含筛选隐藏的记录。此操作无法撤销，不影响发起方原对话及项目文件。",
             $"Permanently delete “{row.Title}” ({members.Length} {(members.Length == 1 ? "conversation" : "conversations")}, {totalTurns} {(totalTurns == 1 ? "turn" : "turns")}), including filtered entries, and also remove the recipient AI's native session data? This cannot be undone. Original host chats and project files are unaffected.");
+        if (members.Any(m => m.Target == "opencode")) message += OpenCodeDeletionNote;
         if (members.Any(m => vm.SessionHasRunning(m.Group))) message += L("\n删除不会停止正在运行的任务。", "\nRunning tasks will continue.");
         if (!await ConfirmDialogAsync(L("确认删除", "Confirm deletion"), message, danger: true)) return;
 

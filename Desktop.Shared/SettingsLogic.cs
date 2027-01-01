@@ -18,7 +18,10 @@ internal static class SettingsLogic
             return chinese ? $"文件不存在，请选择 {file} 的完整路径。" : $"File not found. Select the full path to {file}.";
         var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
             ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (!file.Equals(Path.GetFileName(path), comparison) || !Runner.IsConsoleProgram(path))
+        var name = Path.GetFileName(path);
+        bool desktopCli = OperatingSystem.IsWindows() && file == "opencode.exe" &&
+            name.Equals("opencode-cli.exe", comparison);
+        if ((!file.Equals(name, comparison) && !desktopCli) || !Runner.IsConsoleProgram(path))
             return chinese ? $"请选择命令行工具 {file}，请勿选择桌面应用。" : $"Select the {file} command-line tool, not the desktop app.";
         return null;
     }
@@ -28,6 +31,10 @@ internal static class SettingsLogic
         foreach (var a in AgentRegistry.All)
         {
             var model = draft.Model(a.Id);
+            if (a.Discovery == DiscoveryProtocol.OpenCodeModels && model.Length > 0 && !OpenCode.ValidModel(model) &&
+                (model != current.Model(a.Id) || draft.For(a.Id).TargetEnabled))
+                throw new InvalidDataException(chinese ? "请使用 供应商/模型 格式的 OpenCode 模型 ID，或留空使用默认模型。"
+                    : "Use provider/model for OpenCode or leave the field empty for the default model.");
             if (model.StartsWith('-') || model.Any(char.IsControl))
                 throw new InvalidDataException(a.Name + (chinese ? " 的模型 ID 不能以 - 开头或包含控制字符。" : " model ID cannot start with - or contain control characters."));
             var path = draft.For(a.Id).Exe;

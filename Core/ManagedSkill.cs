@@ -52,7 +52,9 @@ public static class ManagedSkill
     private static (string Dir, string File) Resolve(string root, string name)
     {
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root)) throw new ArgumentException("Root must be absolute.", nameof(root));
-        if (!Assistants.All.Any(a => name == "ask-" + a.Id)) throw new ArgumentException("Unsupported skill name.", nameof(name));
+        if (!Assistants.All.Any(a => name.StartsWith(a.SkillPrefix, StringComparison.Ordinal) &&
+            AgentRegistry.TryGet(name[a.SkillPrefix.Length..], out _)))
+            throw new ArgumentException("Unsupported skill name.", nameof(name));
         var fullRoot = Path.GetFullPath(root);
         Probe(fullRoot);
         if (File.Exists(fullRoot)) throw new IOException("Root path is a file.");

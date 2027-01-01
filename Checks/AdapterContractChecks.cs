@@ -93,9 +93,9 @@ static class AdapterContractChecks
         Check(authErr.Code == "auth" && !authErr.Message.Contains("sk-secretkey"),
             $"contract({adapter.Id}): error classifies auth and redacts API key");
 
-        var validId = Guid.NewGuid().ToString();
+        var validId = adapter.Id == "opencode" ? "ses_d34d3d0d2ffelAzwbjPi28FkOH" : Guid.NewGuid().ToString();
         Check(adapter.ValidSession(validId) && !adapter.ValidSession("not-a-uuid"),
-            $"contract({adapter.Id}): session UUID validation");
+            $"contract({adapter.Id}): session ID validation");
         if (adapter.DeepLinkTemplate.Length > 0)
             Check(adapter.SessionLink(validId).Contains(validId) && adapter.SessionLink("") == "",
                 $"contract({adapter.Id}): deep link generation");
@@ -107,7 +107,9 @@ static class AdapterContractChecks
 
         var full = new Preferences { DelegationPermission = "full-access" }
             .Update(adapter.Id, new ProviderSettings { HostEnabled = true, TargetEnabled = true, AccessLimit = adapter.EditAccessLimit });
-        Check(full.FullAccess(adapter) && full.AllowsEdits(adapter) && full.WriteMode(adapter) == "full-access",
+        Check(full.FullAccess(adapter) == adapter.SupportsFullAccess &&
+            full.AllowsEdits(adapter) == (adapter.CanEdit || adapter.SupportsFullAccess) &&
+            full.WriteMode(adapter) == (adapter.SupportsFullAccess ? "full-access" : adapter.CanEdit ? adapter.EditMode : "read-only"),
             $"contract({adapter.Id}): full-access capability mapping");
 
         var capped = full.Update(adapter.Id, full.For(adapter.Id) with { AccessLimit = "read-only" });
@@ -126,8 +128,10 @@ static class AdapterContractChecks
             foreach (var agent in agents) scopes.Push(AgentRegistry.UseScoped(agent));
             var settings = new Preferences { DelegationPermission = "full-access" };
             var skills = SkillSetup.For(settings, home, Path.Combine(home, SkillLauncher.CliFileName));
-            var total = original.Count + agents.Length;
-            Check(skills.Length == (total - 1) * (total - 1) - (total - 2) &&
+            var hosts = AgentRegistry.All.Where(a => a.Defaults.HostEnabled).ToArray();
+            var targets = AgentRegistry.All.Where(a => a.Defaults.TargetEnabled).ToArray();
+            Check(skills.Length == hosts.Length * targets.Length - hosts.Intersect(targets).Count() &&
+                skills.Select(s => (s.Source, s.Target)).Distinct().Count() == skills.Length &&
                 skills.All(s => !s.Conflict && s.Source != s.Target && s.Source != "test-0" && s.Target != "test-1"),
                 "many registered adapters honor receive-only and send-only roles without duplicate routes");
             Check(agents.All(a => !settings.FullAccess(a) && !settings.AllowsEdits(a) &&
@@ -248,7 +252,7 @@ static class AdapterContractChecks
         AvaloniaHarness.EnsureInitialized();
         Check(AgentRegistry.Display("codex") == "Chat GPT" && AgentRegistry.Get("codex").Command == "codex",
             "Chat GPT display name retains codex command");
-        foreach (var id in new[] { "codex", "antigravity", "claude" })
+        foreach (var id in new[] { "codex", "antigravity", "claude", "opencode" })
         {
             var icon = UiIcons.AssistantIcon(id, 18, _ => Avalonia.Media.Brushes.White);
             Check(icon is Image { Source: not null }, $"bundled assistant icon for {id}");
@@ -272,13 +276,14 @@ static class AdapterContractChecks
                     SetupVersion = Preferences.CurrentSetupVersion,
                     RefreshSeconds = 0
                 }.Update(demo.Id, new ProviderSettings { HostEnabled = true, TargetEnabled = true, AccessLimit = "file-edit", SandboxShell = true });
+                pref = pref.Update("opencode", new ProviderSettings { TargetEnabled = true });
                 pref.Save();
 
                 var vm = new WorkspaceViewModel
                 {
                     Home = sandbox,
-                    Find = (_, _) => null,
-                    Detect = (_, _, _) => Task.FromResult(new ToolReport("1.0.0", true, [new("demo-1", "Demo 1")]))
+                    Find = (id, _) => id == "opencode" ? Environment.ProcessPath : null,
+                    Detect = (_, _, _) => Task.FromResult(OpenCodeChecks.Catalog)
                 };
                 var win = new MainWindow(vm) { Width = 1040, Height = 680 };
                 win.Show();
@@ -296,6 +301,7 @@ static class AdapterContractChecks
                     var checks = AvaloniaHarness.FindAll<CheckBox>(form).ToArray();
                     Check(checks.Any(c => c.Name == "Host_demo_agent") && checks.Any(c => c.Name == "Target_demo_agent"),
                         "Connections panel dynamically renders role checkboxes for new adapter");
+                    OpenCodeChecks.Picker(win, vm, form, english);
 
                     // Collaboration (index 4)
                     AvaloniaHarness.Click((Button)sections.Children[4]);
@@ -327,6 +333,7 @@ static class AdapterContractChecks
                     AvaloniaHarness.Flush(win);
                     Check(choices.All(c => c.IsEffectivelyVisible) && choices.Select(c => c.IsChecked).SequenceEqual(selected),
                         "clearing catalog search restores all choices and preserves selection");
+                    OpenCodeChecks.Guide(win, form, english);
                 }
                 finally { win.Close(); }
             }

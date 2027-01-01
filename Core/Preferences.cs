@@ -39,7 +39,7 @@ public sealed record Preferences
     public static IReadOnlyList<int> IdleTimeoutOptions { get; } = Array.AsReadOnly<int>([3, 5, 10, 20, 30]);
     [JsonPropertyName("TimeoutMinutes")]
     public int IdleTimeoutMinutes { get; init; } = 5;
-    public string DelegationPermission { get; init; } = "on-request";
+    public string DelegationPermission { get; init; } = "read-only";
     public string NestedDelegation { get; init; } = "disabled";
     public bool ReturnChangeSummary { get; init; } = true;
     public bool ClaudeSandboxShell { get; init; }
@@ -87,6 +87,9 @@ public sealed record Preferences
             int value = IdleTimeoutOptions.FirstOrDefault(m => p.IdleTimeoutMinutes > 0 && m >= p.IdleTimeoutMinutes, IdleTimeoutOptions[^1]);
             p = p with { IdleTimeoutMinutes = value };
         }
+        // Migrate legacy on-request permission to read-only.
+        if (p.DelegationPermission == "on-request")
+            p = p with { DelegationPermission = "read-only", NestedDelegation = "disabled" };
         p.Validate();
         return p;
     }
@@ -138,7 +141,7 @@ public sealed record Preferences
     void Validate()
     {
         ResolveLanguage();
-        if (DelegationPermission is not ("read-only" or "on-request" or "workspace-write" or "full-access") ||
+        if (DelegationPermission is not ("read-only" or "workspace-write" or "full-access") ||
             NestedDelegation is not ("disabled" or "review-once"))
             throw new InvalidDataException("Invalid delegation settings.");
         if (!IdleTimeoutOptions.Contains(IdleTimeoutMinutes) || Version != 2 || Theme is not ("system" or "light" or "dark") ||

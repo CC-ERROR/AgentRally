@@ -11,4 +11,4 @@ These notices apply to bundled dependencies only.
 - [SQLite](https://sqlite.org/copyright.html) database engine — public domain.
 - The self-contained archive also includes the .NET runtime license and third-party notices copied from the restored runtime pack.
 
-Codex, Antigravity and Claude Code are external programs. None are distributed here.
+Codex, Antigravity, Claude Code and OpenCode are external programs. None are distributed here.

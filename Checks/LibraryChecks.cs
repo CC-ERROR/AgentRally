@@ -30,6 +30,11 @@ static class LibraryChecks
         var a = new Turn(Id(), "antigravity", Id(), Path.Combine(home, "AgentRally"), 1,
             "Review UI", "OK", "已完成", Source: "codex", SourceSessionId: origin, SourceSessionTitle: "Release");
         var b = a with { Key = Id(), Target = "claude", Session = Id(), Started = 2, Question = "Check docs" };
+        var oc = a with { Source = "opencode", SourceSessionId = "ses_Review01", SourceSessionTitle = "" };
+        var ocOther = b with { Source = oc.Source, SourceSessionId = oc.SourceSessionId };
+        var ocTree = new ConversationTree([ocOther, oc], new(), true);
+        Check(oc.SourceLink == "" && ocTree.Origin(oc) != "" && ocTree.Origin(oc) == ocTree.Origin(ocOther) &&
+            ocTree.OriginTitle(oc) == ocOther.SourceSessionTitle, "OpenCode origin groups targets without inventing a link");
         var follow = a with { Key = Id(), Started = 3, SourceSessionId = "", SourceSessionTitle = "", Question = "Follow up" };
         var old = a with { Key = Id(), Session = Id(), SourceSessionId = "", SourceSessionTitle = "", Started = 4 };
         using var db = new History(directory);

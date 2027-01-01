@@ -38,6 +38,7 @@ public sealed record AgentDescriptor(
 
 public interface IAgentStreamParser
 {
+    string SessionId => "";
     string Output { get; }
     string PartialText { get; }
     bool Complete { get; }
@@ -95,9 +96,9 @@ public interface IAgentAdapter
 internal sealed class AgentEnvironment
 {
     readonly HashSet<string> sessions = new(StringComparer.OrdinalIgnoreCase);
-    readonly HashSet<string> reserved = new(StringComparer.OrdinalIgnoreCase) { "GOOGLE_API_KEY" };
+    readonly HashSet<string> reserved = new(StringComparer.OrdinalIgnoreCase) { "GOOGLE_API_KEY", "OPENCODE" };
     readonly HashSet<string> prefixes = new(StringComparer.OrdinalIgnoreCase)
-        { "ANTHROPIC_", "CLAUDE_", "GEMINI_", "CODEX_", "OPENAI_", "CHATGPT_" };
+        { "ANTHROPIC_", "CLAUDE_", "GEMINI_", "CODEX_", "OPENAI_", "CHATGPT_", "OPENCODE_" };
     readonly HashSet<string> allowed;
     readonly string[] allowedPrefixes;
 
@@ -126,7 +127,7 @@ internal sealed class AgentEnvironment
 public static class AgentRegistry
 {
     static readonly object Gate = new();
-    static IReadOnlyList<Assistant> adapters = Array.AsReadOnly<Assistant>([new Codex(), new Antigravity(), new ClaudeCode()]);
+    static IReadOnlyList<Assistant> adapters = Array.AsReadOnly<Assistant>([new Codex(), new Antigravity(), new ClaudeCode(), new OpenCode()]);
     static Dictionary<string, Assistant> index = BuildIndex(adapters);
 
     static Dictionary<string, Assistant> BuildIndex(IEnumerable<Assistant> items) =>

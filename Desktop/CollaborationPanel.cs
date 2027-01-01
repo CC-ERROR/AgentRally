@@ -70,19 +70,18 @@ public partial class MainWindow
 
     void GlobalPermissionRow()
     {
-        string[] modes = ["read-only", "on-request", "workspace-write", "full-access"];
+        string[] modes = ["read-only", "workspace-write", "full-access"];
         bool full = draft.DelegationPermission == "full-access";
-        var access = Selector([L("只读复核", "Read only"), L("按任务授权（推荐）", "Per task (recommended)"),
-            L("允许工作区修改", "Workspace edits"), L("完全访问权限", "Full access")], Array.IndexOf(modes, draft.DelegationPermission), i =>
+        var access = Selector([L("仅只读", "Read only"), L("项目内读写", "Workspace read & write"),
+            L("完全访问", "Full access")], Array.IndexOf(modes, draft.DelegationPermission), i =>
             draft = draft with { DelegationPermission = modes[i], NestedDelegation = i == 0 ? "disabled" : draft.NestedDelegation });
         access.Name = "DelegationPermission";
         access.Width = CollaborationSelectorWidth;
         Row(L("全局权限", "Global access"), draft.DelegationPermission switch
         {
-            "read-only" => L("仅分析和提出建议。桥接程序拒绝写入请求。", "Analysis and suggestions only. AgentRally rejects edit requests."),
-            "workspace-write" => L("默认允许修改，仍受各助手权限限制。仅用于可信项目。", "Allow edits by default within each assistant’s limits. Use trusted projects only."),
-            "full-access" => L("跟随全局的助手可以读写项目外的文件、运行命令并访问网络。", "Assistants using global access can edit files outside the project, run commands and use the network."),
-            _ => L("默认只读。明确要求开发时，发起方用 --write 请求本轮修改，不会另弹确认框。", "Read only by default. For explicit edit tasks the caller passes --write. No additional confirmation dialog.")
+            "workspace-write" => L("对话时直接允许在当前项目内读写文件并在沙箱内运行命令，不触及项目外。", "Conversations can read/edit files and run sandboxed commands inside the current project."),
+            "full-access" => L("对话时直接允许读写项目内外的文件、运行命令并访问网络。", "Conversations can read/edit files inside or outside the project, run commands and use the network."),
+            _ => L("只能查看当前项目并提出建议，不能修改文件或运行命令。", "Inspect the project and suggest changes only. Cannot edit files or run commands.")
         }, access);
         if (full)
         {
@@ -115,8 +114,8 @@ public partial class MainWindow
         bool full = draft.DelegationPermission == "full-access";
         GlobalPermissionRow();
         string[] choices = full
-            ? [L("只读复核", "Read only"), L("跟随全局", "Use global"), L("限于工作区权限", "Workspace access only")]
-            : [L("只读复核", "Read only"), L("跟随全局", "Use global")];
+            ? [L("仅只读", "Read only"), L("跟随全局", "Use global"), L("限于项目内读写", "Workspace only")]
+            : [L("仅只读", "Read only"), L("跟随全局", "Use global")];
 
         foreach (var a in AgentRegistry.All.Where(a => a.Callable && draft.For(a.Id).TargetEnabled))
         {
@@ -131,18 +130,18 @@ public partial class MainWindow
             limit.Width = CollaborationSelectorWidth;
             limit.IsEnabled = state.CanSelect;
 
-            var when = draft.DelegationPermission == "on-request" ? L("本轮获得授权后，", "When authorized for a task, ") : "";
             var capabilities = a.FileEditsOnly && !draft.UseShell(a)
-                ? L("可以新建和修改项目文件，不能运行命令。", $"{a.Name} can create and edit project files but cannot run commands.")
-                : L("可以修改项目文件，并在沙箱内运行命令。", $"{a.Name} can edit project files and run commands in the sandbox.");
+                ? L("可以在当前项目内新建和修改文件，不能运行命令。", $"{a.Name} can create and edit project files but cannot run commands.")
+                : L("可以在当前项目内读写文件，并在沙箱内运行命令。", $"{a.Name} can read/edit project files and run commands in the sandbox.");
 
-            Row(a.Name, state.Locked ? L("全局权限设为只读，暂时无法修改项目文件。", "Global read-only access prevents project edits.")
-                : !a.CanEdit && !state.Unrestricted ? L("当前环境不支持沙箱写入，实际只读。", "Sandboxed edits unavailable. Read only.")
+            Row(a.Name, a.Capabilities == AgentCapabilities.ReadOnly ? L("仅支持只读，不能修改文件或运行命令。", "Read only. Cannot edit files or run commands.")
+                : state.Locked ? L("全局权限为仅只读，不能修改项目文件。", "Global read-only access prevents project edits.")
+                : !a.CanEdit && !state.Unrestricted ? L("当前环境不支持沙箱写入，实际仅只读。", "Sandboxed edits unavailable. Read only.")
                 : state.Outdated ? L($"当前版本仅支持只读。请升级到 {a.MinimumEditVersion} 或更高版本，再到「AI 连接」重新检测。",
                     $"Read only. Update to {a.MinimumEditVersion} or later, then detect again in Connections.")
-                : limit.SelectedIndex == 0 ? L("可以查看项目并提出建议，不能修改文件。", "Can review the project and suggest changes without editing files.")
-                : state.Unrestricted ? L("可以读写项目外的文件、运行命令并访问网络。", "Can edit files outside the project, run commands and use the network.")
-                : when + capabilities, limit, indent: true);
+                : limit.SelectedIndex == 0 ? L("只能查看项目并提出建议，不能修改文件。", "Can review the project and suggest changes without editing files.")
+                : state.Unrestricted ? L("可以读写项目内外的文件、运行命令并访问网络。", "Can read/edit files inside or outside the project, run commands and use the network.")
+                : capabilities, limit, indent: true);
 
             if (state.ShowSandboxShell)
             {

@@ -80,9 +80,27 @@ public partial class MainWindow
         try { report = await vm.Detect(path, target, token); }
         finally { detectionSlots.Release(); }
         token.ThrowIfCancellationRequested();
-        if (report.Models.Length > 0 && report.SignedIn)
+        if (report.CanCache)
             modelCache[target] = (path, DateTime.UtcNow.AddMinutes(5), report);
         return report;
+    }
+
+    string AuthLabel(ToolReport report) => report.OpenCode switch
+    {
+        { Compatible: false } => L($"接收任务需要 {OpenCode.VerifiedVersion}", $"Receiving requires {OpenCode.VerifiedVersion}"),
+        { CredentialProviders: null } => L("凭据状态未知", "Credentials unknown"),
+        { CredentialProviders: 0 } => L("未检测到凭据", "No credentials detected"),
+        { CredentialProviders: int n } => L($"{n} 家供应商已配置凭据", $"Credentials configured for {n} {(n == 1 ? "provider" : "providers")}"),
+        _ => report.SignedIn ? L("已登录", "Signed in") : L("未确认登录", "Sign-in unconfirmed")
+    };
+
+    string DiscoverySummary(ToolReport report)
+    {
+        var summary = report.Version + " · " + AuthLabel(report);
+        if (report.OpenCode is { Compatible: false }) return summary;
+        int n = report.Models.Length;
+        return summary + (n > 0 ? L($" · {n} 个模型", n == 1 ? " · 1 model" : $" · {n} models") :
+            L(" · 未获取到模型，可手动输入 ID", " · No models found. Enter an ID manually."));
     }
 
     static ContextMenu AttachModelMenu(Button choose)
@@ -178,11 +196,14 @@ public partial class MainWindow
         var target = assistant.Id;
         string file = SettingsLogic.ExecutableFileName(assistant.Command);
         string key = assistant.EnvKey;
-        var input = Field(L("命令行工具 ", "Command-line tool ") + file, draft.For(target).Exe,
+        var openCode = assistant.Discovery == DiscoveryProtocol.OpenCodeModels;
+        var names = openCode && OperatingSystem.IsWindows() ? "opencode.exe / opencode-cli.exe" : file;
+        var input = Field(L("命令行工具 ", "Command-line tool ") + names, draft.For(target).Exe,
             value => draft = draft.Update(target, draft.For(target) with { Exe = value }), file, container: container);
         input.Name = ControlName("Exe_", target);
 
         var status = Caption("", 13);
+        status.Name = ControlName("Detection_", target);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
         DockPanel.SetDock(actions, Dock.Right);
@@ -264,13 +285,20 @@ public partial class MainWindow
                 onMetaUpdate?.Invoke(detectedDefaultModel, detectedState);
             }, choose: choose, container: modelHost);
         model.Name = ControlName("Model_", target);
-        var menu = AttachModelMenu(choose);
-        ToolTip.SetTip(model, L("可直接输入模型 ID", "You can type a model ID here"));
+        var picker = BindModelPicker(choose, assistant, () => model.Text?.Trim() ?? "", () => { model.Focus(); model.SelectAll(); });
+        ToolTip.SetTip(model, openCode ? "provider/model · provider/model#variant" : L("可直接输入模型 ID", "You can type a model ID here"));
+        if (openCode)
+        {
+            var hint = Caption(L("仅接收只读任务。可搜索或输入 供应商/模型。模型列表包含无需登录的选项，实际可用性取决于供应商配置。",
+                "Read-only requests. Search or enter provider/model. Some models work without credentials. Availability depends on provider settings."), 12, "Muted");
+            hint.Margin = new Thickness(0, 6, 0, 0);
+            container.Children.Add(hint);
+        }
 
         void Populate(ModelOption[] models)
         {
             detectedDefaultModel = models.FirstOrDefault(m => m.IsDefault)?.Name;
-            model.Watermark = ModelMenu(menu, models, draft.Model(target), id => { model.Text = id; Populate(models); }, () => { model.Focus(); model.SelectAll(); });
+            model.Watermark = picker(models, id => { model.Text = id; Populate(models); });
             onMetaUpdate?.Invoke(detectedDefaultModel, detectedState);
         }
 
@@ -290,6 +318,7 @@ public partial class MainWindow
             guide.IsVisible = missingOrError;
             if (installCli != null) installCli.IsVisible = missingOrError;
             refresh.IsEnabled = true;
+            if (openCode) choose.IsEnabled = true;
             status.Foreground = Paint("Warning");
             detectedState = missingOrError ? L("未找到 CLI", "CLI missing") : null;
             Populate([]);
@@ -308,18 +337,18 @@ public partial class MainWindow
 
             void Show(ToolReport report)
             {
-                var count = report.Models.Length;
-                detectedState = report.SignedIn ? L("已登录", "Signed in") : L("未确认登录", "Sign-in unconfirmed");
+                detectedState = AuthLabel(report);
                 Populate(report.Models);
-                if (!report.SignedIn || count == 0) status.Foreground = Paint("Warning");
-                status.Text = prefix + report.Version + (report.SignedIn ? L(" · 已登录", " · Signed in") : L(" · 未确认登录", " · Sign-in unconfirmed")) +
-                    (count > 0 ? L($" · {count} 个模型选项", count == 1 ? " · 1 model option" : $" · {count} model options") : L(" · 未获取到模型，可手动输入 ID", " · No models found. Enter an ID manually."));
+                status.Foreground = Paint(report.CanCache ? "Success" : "Warning");
+                status.Text = prefix + DiscoverySummary(report);
+                if (report.OpenCode is { Compatible: false }) guide.IsVisible = true;
             }
 
             using var request = new CancellationTokenSource();
             pending = request;
             probes.Add(request);
             refresh.IsEnabled = false;
+            if (openCode) choose.IsEnabled = false;
             status.Text = prefix + L("正在检测版本、登录状态和模型…", "Checking version, sign-in and models…");
             try
             {
@@ -337,7 +366,7 @@ public partial class MainWindow
             finally
             {
                 probes.Remove(request);
-                if (pending == request) { pending = null; refresh.IsEnabled = true; }
+                if (pending == request) { pending = null; refresh.IsEnabled = choose.IsEnabled = true; }
             }
         }
 
@@ -466,8 +495,11 @@ public partial class MainWindow
             void EnsureFields()
             {
                 if (configured || !a.Callable || !config.TargetEnabled) return;
+                // Lazy expansion happens after styling. Assign control names before attaching.
+                var fields = new StackPanel();
+                ToolField(a, fields, UpdateSummary);
+                body.Children.Add(fields);
                 configured = true;
-                ToolField(a, body, UpdateSummary);
             }
             if (expanded || assistants.Count <= 3) EnsureFields();
             if (config.HostEnabled && !(a.Callable && config.TargetEnabled))
@@ -644,9 +676,13 @@ public partial class MainWindow
                 {
                     var report = await QueryModels(target, path!, force, request.Token);
                     if (request.IsCancellationRequested) return;
-                    status.Foreground = report.SignedIn && report.Models.Length > 0 ? Paint("Success") : Paint("Warning");
-                    status.Text = prefix + report.Version + (report.SignedIn ? L(" · 已登录", " · Signed in") : L(" · 未确认登录", " · Sign-in unconfirmed")) +
-                        (report.Models.Length > 0 ? L($" · {report.Models.Length} 个模型", report.Models.Length == 1 ? " · 1 model" : $" · {report.Models.Length} models") : L(" · 未获取到模型", " · No models found"));
+                    status.Foreground = Paint(report.CanCache ? "Success" : "Warning");
+                    status.Text = prefix + DiscoverySummary(report);
+                    if (report.OpenCode is { Compatible: false })
+                    {
+                        guide.IsVisible = browse.IsVisible = true;
+                        sendOnly.IsVisible = canSendOnly;
+                    }
                 }
                 catch (Exception)
                 {

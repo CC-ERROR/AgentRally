@@ -2,6 +2,15 @@
 
 All notable changes to AgentRally are documented in this file. Detailed per-release notes remain available under [`docs/`](docs/).
 
+## [0.9.1]
+
+- Added opt-in OpenCode 2.6.7 support for sending tasks and receiving read-only requests. The desktop app discovers models and credentials, manages six additional skill directions, and groups requests by source session.
+- Added OpenCode session checks before resuming (with normalized directory matching), cleanup of temporary and interrupted tasks, and deletion of recipient sessions from history. See the [protocol and test notes](docs/opencode-cli-probe.md).
+- Simplified delegation permissions into three clear modes (`read-only` default, `workspace-write`, and `full-access`), automatically migrating legacy `on-request` settings to `read-only`. Managed skills for writable targets now directly follow the configured permission without hardcoding `--read-only` or requiring `--write`.
+- Added a persistent **Back to history** button in the Settings sidebar and kept the Settings view open with a saved indicator after clicking **Save** so users can continue adjusting options.
+- Improved Antigravity tool-denial diagnostics to identify built-in file tools (`read_file`, `find_by_name`, `grep_search`, `list_dir`).
+- [Release notes and upgrade instructions](docs/V0.9.1.md)
+
 ## [0.9.0]
 
 - Moved the desktop app to Avalonia. Added macOS ARM64 and Linux x64 preview packaging alongside the Windows x64 portable bundle.

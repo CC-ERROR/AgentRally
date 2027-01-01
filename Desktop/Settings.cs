@@ -125,8 +125,9 @@ public partial class MainWindow
             priorRoles.Clear();
             if (InGuide) { ShowOptions(section + 1); return; }
             ErrorText.Text = "";
-            LeaveOptions();
-            Status.Text = L("✓ 设置已保存", "✓ Settings saved");
+            RenderSection();
+            SavedText.Text = L("✓ 已保存", "✓ Saved");
+            savedTimer.Start();
         }
         catch (Exception ex) { ErrorText.Text = ex.Message; }
     }
@@ -163,8 +164,8 @@ public partial class MainWindow
         ClearSavedFeedback();
         CancelProbes();
         ApplyAppearance();
-        BackButton.IsVisible = InGuide;
-        Back.Text = L("返回对话", "Back to sessions");
+        BackButton.IsVisible = true;
+        Back.Text = L("返回协作记录", "Back to history");
         SaveButton.IsEnabled = true;
         SaveButton.Content = L("保存", "Save");
         CancelButton.Content = L("取消", "Cancel");

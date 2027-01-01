@@ -80,10 +80,10 @@ public partial class MainWindow : Window
     string AccessLabel(string access) => access switch
     {
         "sandbox-shell" => L("沙箱命令", "Sandbox commands"),
-        "full-access" => L("完全访问权限", "Full access"),
+        "full-access" => L("完全访问", "Full access"),
         "file-edit" => L("文件编辑", "File edit"),
-        "workspace-write" => L("工作区修改", "Workspace edit"),
-        _ => L("只读复核", "Read only")
+        "workspace-write" => L("项目内读写", "Workspace read & write"),
+        _ => L("仅只读", "Read only")
     };
 
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -517,10 +517,10 @@ public partial class MainWindow : Window
         var access = row.Access switch
         {
             "sandbox-shell" => L("文件编辑及沙箱命令", "File edits and sandbox commands"),
-            "full-access" => L("完全访问权限", "Full access"),
+            "full-access" => L("完全访问", "Full access"),
             "file-edit" => L("文件编辑", "File edit"),
-            "workspace-write" => L("工作区修改", "Workspace edit"),
-            _ => L("只读复核", "Read only")
+            "workspace-write" => L("项目内读写", "Workspace read & write"),
+            _ => L("仅只读", "Read only")
         };
 
         var metaParts = new List<string>(4);

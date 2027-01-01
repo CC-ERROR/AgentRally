@@ -50,6 +50,10 @@ public sealed record Delegation(Turn Turn, string[] Changes, string? Review, str
                 ? errorCode == "cancelled" ? (zh ? "用户已取消任务。" : "Cancelled by user.")
                     : (zh ? "助手响应超时。" : "Assistant timed out.")
                 : ex.Message;
+            if (ex.Data["cleanup"] is string cleanup) reason += " " + cleanup;
+            // Keep failed cleanup retryable from local history. Never attach a reviewer's ID to its parent.
+            if (reviewState == null && turn.Session.Length == 0 && ex.Data["uncleaned_session"] is string recipient)
+                turn = turn with { Session = recipient };
             if (ex.Data["partial"] is string partial)
                 turn = turn with { Answer = turn.Answer + (zh ? "\n\n部分回复（未完成）\n" : "\n\nPartial response (incomplete)\n") + partial };
             error = (reviewState switch {

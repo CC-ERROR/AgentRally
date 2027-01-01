@@ -157,12 +157,13 @@ public partial class MainWindow
 
         var choose = new Button
         {
+            Name = ControlName("CardModel_", skill.Source + "_" + target),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(10, 7)
         };
         choose.Classes.Add("control");
-        var menu = AttachModelMenu(choose);
+        var picker = BindModelPicker(choose, adapter, () => current.Model(target), ConfigureTool);
 
         if (adapter.EffortLevels.Count > 0)
         {
@@ -235,7 +236,7 @@ public partial class MainWindow
         void Populate(ModelOption[] models)
         {
             var selected = current.Model(target);
-            var label = ModelMenu(menu, models, selected, id =>
+            var label = picker(models, id =>
             {
                 try
                 {
@@ -244,7 +245,7 @@ public partial class MainWindow
                     Populate(models);
                 }
                 catch (Exception ex) { draft = current; Notice(ex.Message); }
-            }, ConfigureTool);
+            });
             var name = selected.Length == 0 ? label : models.FirstOrDefault(x => x.Id == selected)?.Name ?? selected;
             var value = Caption(name + "   ▾", 13);
             value.TextWrapping = TextWrapping.NoWrap;
@@ -270,12 +271,18 @@ public partial class MainWindow
         }
         using var request = new CancellationTokenSource();
         probes.Add(request);
+        if (adapter.Discovery == DiscoveryProtocol.OpenCodeModels) choose.IsEnabled = false;
         try
         {
             var report = await QueryModels(target, path, false, request.Token);
             if (request.IsCancellationRequested) return;
             Populate(report.Models);
-            if (!report.SignedIn) Warn(L("未确认登录 · 请检查账号", "Check CLI sign-in"));
+            if (report.OpenCode != null)
+            {
+                if (!report.OpenCode.Compatible || report.Models.Length == 0) Warn(DiscoverySummary(report));
+                else status.Text = DiscoverySummary(report);
+            }
+            else if (!report.SignedIn) Warn(L("未确认登录 · 请检查账号", "Check CLI sign-in"));
             else if (report.Models.Length == 0) Warn(L("模型获取失败 · 检查连接", "No models · Check connection"));
             else
             {
@@ -288,7 +295,7 @@ public partial class MainWindow
         {
             if (!request.IsCancellationRequested) Warn(L("检测失败 · 检查连接", "Check failed · Open connections"));
         }
-        finally { probes.Remove(request); }
+        finally { probes.Remove(request); choose.IsEnabled = true; }
     }
 
     string activeHost = "";
@@ -370,12 +377,10 @@ public partial class MainWindow
             var access = current.Access(target);
             card.Children.Add(Caption(access switch
             {
-                "read-only" => L("只读复核", "Read-only review"),
-                "full-access" => L("完全访问权限", "Full access"),
-                "workspace-write" when current.WriteMode(target) == "file-edit" => L("允许修改文件 · 无终端", "File edits only · No shell"),
-                _ when current.WriteMode(target) == "file-edit" => L("按任务授权 · 仅文件编辑", "File edits on request"),
-                "workspace-write" => L("允许工作区修改", "Workspace edits allowed"),
-                _ => L("修改需按任务授权", "Edits on request")
+                "read-only" => L("仅只读", "Read only"),
+                "full-access" => L("完全访问", "Full access"),
+                _ when current.WriteMode(target) == "file-edit" => L("项目内文件编辑 · 无终端", "Project file edits · No shell"),
+                _ => L("项目内读写", "Workspace read & write")
             }, 12, "Muted"));
 
             if (settings)
@@ -394,7 +399,9 @@ public partial class MainWindow
             }
             else CardModel(card, skill, vm.Find(skill.Target, current));
 
-            var example = AgentRegistry.Get(skill.Source).Prefix + skill.Name + L(" 请复核项目说明。", " Review the README.");
+            var prefix = AgentRegistry.Get(skill.Source).Prefix;
+            var example = (prefix.Length == 0 ? L("使用技能 ", "Use skill ") : prefix) +
+                skill.Name + L(" 请复核项目说明。", " Review the README.");
             var hint = Caption(L($"在 {skill.Host} 中输入", $"Try in {skill.Host}"), 12, "Muted");
             hint.Margin = new Thickness(0, 12, 0, 0);
             card.Children.Add(hint);

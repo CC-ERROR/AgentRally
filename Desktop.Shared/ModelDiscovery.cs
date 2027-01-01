@@ -8,7 +8,12 @@ using System.Threading;
 namespace Desktop;
 
 public record ModelOption(string Id, string Name, bool IsDefault = false);
-public record ToolReport(string Version, bool SignedIn, ModelOption[] Models);
+public record OpenCodeStatus(bool Compatible, int? CredentialProviders);
+public record ToolReport(string Version, bool SignedIn, ModelOption[] Models, OpenCodeStatus? OpenCode = null)
+{
+    public bool CanCache => Models.Length > 0 && (OpenCode is { Compatible: true, CredentialProviders: not null } ||
+        (OpenCode == null && SignedIn));
+}
 
 public static class ModelDiscovery
 {
@@ -34,15 +39,38 @@ public static class ModelDiscovery
                 await process.WaitForExitAsync(token).ConfigureAwait(false);
                 var output = await stdout.ConfigureAwait(false);
                 var errors = await stderr.ConfigureAwait(false);
-                return (process.ExitCode, args[0] == "--version" ? output + " " + errors : output);
+                return (process.ExitCode, args[0] == "--version" && assistant.Discovery != DiscoveryProtocol.OpenCodeModels
+                    ? output + " " + errors : output);
             }
             finally { Stop(process); }
         }
 
         var version = await Run("--version").ConfigureAwait(false);
-        var match = Regex.Match(version.Output, @"\b\d+\.\d+\.\d+[\w.-]*");
+        var match = Regex.Match(version.Output, @"(?:\b|(?<=\bv))\d+\.\d+\.\d+[\w.-]*");
         if (version.Exit != 0 || !match.Success || !version.Output.Contains(assistant.VersionMarker, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Unknown {assistant.Name} CLI version");
+        if (assistant.Discovery == DiscoveryProtocol.OpenCodeModels)
+        {
+            if (!OpenCode.SupportsVersion(version.Output))
+                return new(match.Value, false, [], new(false, null));
+
+            // Local models may work without credentials. Query the catalog independently of auth.
+            var catalog = new ToolReport(match.Value, false, [], new(true, null));
+            try
+            {
+                var list = await Run("models", "--standalone").ConfigureAwait(false);
+                if (list.Exit == 0) catalog = catalog with { Models = OpenCodeModels(list.Output) };
+                var credentials = await Run(assistant.LoginArguments).ConfigureAwait(false);
+                if (credentials.Exit == 0)
+                    catalog = catalog with { OpenCode = new(true, CredentialCount(credentials.Output)) };
+            }
+            catch (Exception ex) when (!cancel.IsCancellationRequested &&
+                ex is IOException or OperationCanceledException or JsonException or InvalidOperationException)
+            {
+                // Keep any catalog already received. Never display credential output.
+            }
+            return catalog;
+        }
         if (assistant.LoginArguments.Length == 0) return new ToolReport(match.Value, false, []);
         var login = await Run(assistant.LoginArguments).ConfigureAwait(false);
         var report = new ToolReport(match.Value, assistant.Discovery != DiscoveryProtocol.ClaudeControl && login.Exit == 0, []);
@@ -71,6 +99,32 @@ public static class ModelDiscovery
     }
 
     static bool Valid(string id) => id.Length > 0 && !id.StartsWith('-') && !id.Any(char.IsWhiteSpace) && !id.Any(char.IsControl);
+
+    internal static ModelOption[] OpenCodeModels(string output) =>
+        output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(OpenCode.ValidModel)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .Select(id => new ModelOption(id, id)).ToArray();
+
+    internal static int? CredentialCount(string output)
+    {
+        using var doc = JsonDocument.Parse(output);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+        var providers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in doc.RootElement.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object ||
+                !entry.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String ||
+                !Valid(id.GetString()!) || !entry.TryGetProperty("connections", out var connections) ||
+                connections.ValueKind != JsonValueKind.Array) return null;
+            if (connections.EnumerateArray().Any(c => c.ValueKind == JsonValueKind.Object &&
+                c.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(type.GetString())))
+                providers.Add(id.GetString()!);
+        }
+        return providers.Count;
+    }
 
     static Process Start(string path, string target, CancellationToken token, params string[] args)
     {

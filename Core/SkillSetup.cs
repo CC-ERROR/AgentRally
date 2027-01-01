@@ -4,7 +4,7 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
 {
     public string Host => Assistants.Get(Source).Name;
     public bool Conflict { get; init; }
-    public string Name => "ask-" + Target;
+    public string Name => Assistants.Get(Source).SkillPrefix + Target;
     public string FileName => Path.Combine(Root, Name, "SKILL.md");
     static readonly StringComparison PathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
         ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -65,13 +65,21 @@ public sealed record SkillSetup(string Source, string Target, string Root, strin
             throw new InvalidDataException("Unsupported executable path.");
         var bash = "'" + Executable.Replace("\\", "/").Replace("'", "'\"'\"'") + "'";
         var spec = Assistants.Get(Target);
-        return template.Replace("{{target}}", Target).Replace("{{source}}", Source)
-            .Replace("{{entryDir}}", Path.GetDirectoryName(Executable)).Replace("{{name}}", spec.SkillProgramName).Replace("{{host}}", Assistants.Get(Source).SkillProgramName)
-            .Replace("{{manual}}", Assistants.Get(Source).ExplicitInvocationOnly ? "disable-model-invocation: true\n" : "")
+        var host = Assistants.Get(Source);
+        bool readOnly = spec.Capabilities == AgentCapabilities.ReadOnly;
+        template = System.Text.RegularExpressions.Regex.Replace(template, @"{{#(edit|readonly)}}(.*?){{/\1}}",
+            match => (match.Groups[1].Value == "readonly") == readOnly ? match.Groups[2].Value : "",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        var projectFlag = readOnly ? " --read-only" : "";
+        return template.Replace("{{skill}}", Name).Replace("{{target}}", Target).Replace("{{source}}", Source)
+            .Replace("{{entryDir}}", Path.GetDirectoryName(Executable)).Replace("{{name}}", spec.SkillProgramName).Replace("{{host}}", host.SkillProgramName)
+            .Replace("{{manual}}", host.ExplicitInvocationOnly ? "disable-model-invocation: true\n" : "")
+            .Replace("{{hostHint}}", host.SkillHostHint)
+            .Replace("{{sourceId}}", host.SkillSessionLabel).Replace("{{targetId}}", spec.SkillSessionLabel)
             .Replace("{{limit}}", spec.RenderSkillPromptHint())
             .Replace("\nagent-rally-cli ", "\n" + PowerShellCommand)
             .Replace("{{bash}}", "Bash 等效命令 / Bash equivalents (pipe UTF-8 stdin)\n" +
-                $"~~~bash\n{bash} language --json\n# Project (default, auto-resumes; add --new-session for a fresh topic) / 项目内（默认自动续聊；新话题加 --new-session）\n{bash} ask {Target} --from {Source} --cwd \"$PWD\" --task - --read-only --json\n# Only when no project is open / 仅当未打开任何项目时\n{bash} ask {Target} --from {Source} --no-project --task - --read-only --json\n~~~");
+                $"~~~bash\n{bash} language --json\n# Project (default, auto-resumes; add --new-session for a fresh topic) / 项目内（默认自动续聊；新话题加 --new-session）\n{bash} ask {Target} --from {Source} --cwd \"$PWD\" --task -{projectFlag} --json\n# Only when no project is open / 仅当未打开任何项目时\n{bash} ask {Target} --from {Source} --no-project --task - --read-only --json\n~~~");
     }
     void CheckRoute()
     {

@@ -19,14 +19,25 @@ class Program
     [STAThread]
     static void Main(string[] args)
     {
-        if (args is ["delete", "--force", _] || args is ["conversations", "clean", "--yes", _])
+        if (args is ["--opencode-probe", var path])
+        {
+            var report = Desktop.ModelDiscovery.Query(Path.GetFullPath(path), "opencode", default).GetAwaiter().GetResult();
+            Check(report.OpenCode is { Compatible: true } && report.Models.Length > 0,
+                $"OpenCode {report.Version}, {report.Models.Length} models, providers with credentials: {report.OpenCode?.CredentialProviders}");
+            return;
+        }
+        if (OpenCodeChecks.Simulate(args)) return;
+        if (args is ["delete", "--force", _] || args is ["conversations", "clean", "--yes", _] ||
+            args is ["session", "delete", "--standalone", _])
         {
             var sid = args[^1];
             var mode = Environment.GetEnvironmentVariable("AGENT_RALLY_CLEAN_MODE");
             if (mode == "not-found") { Console.Error.WriteLine($"Error: conversation \"{sid}\" not found"); Environment.ExitCode = 1; return; }
             if (mode == "fail") { Console.Error.WriteLine("Error: failed to delete session"); Environment.ExitCode = 1; return; }
             var log = Environment.GetEnvironmentVariable("AGENT_RALLY_CLEAN_LOG");
-            if (!string.IsNullOrEmpty(log)) File.AppendAllText(log, string.Join(" ", args) + "\n");
+            // Recipient groups clean up concurrently. Keep their mock logs independent.
+            if (!string.IsNullOrEmpty(log)) File.AppendAllText(args[0] == "session" ? log + ".opencode" : log,
+                string.Join(" ", args) + "\n");
             return;
         }
 
@@ -79,6 +90,7 @@ class Program
             MarkdownChecks.RunPure();
             V086Checks.RunPure(root.FullName);
             AdapterContractChecks.RunPure(root.FullName);
+            OpenCodeChecks.Discovery();
             Check(true, "managed install, repair, uninstall, conflict and traversal");
 
             var acknowledged = new Preferences { SetupCompleted = true, SetupVersion = Preferences.CurrentSetupVersion };
@@ -255,7 +267,8 @@ class Program
                 start.Environment.Clear();
                 start.Environment["CLAUDE_CONFIG_DIR"] = claudeDir;
                 if (existing != null) start.Environment[existing] = "existing";
-                var enabledClaude = pref.Update("claude", new ProviderSettings { TargetEnabled = true, AccessLimit = "file-edit" });
+                var enabledClaude = (pref with { DelegationPermission = "workspace-write" })
+                    .Update("claude", new ProviderSettings { TargetEnabled = true, AccessLimit = "file-edit" });
                 Assistants.Get("claude").Configure(start, t with { Target = "claude", Write = write }, "test",
                     enabledClaude with { ClaudeSandboxShell = shell }, false);
                 return start;
@@ -392,6 +405,10 @@ class Program
             Check(sessionMenuItems.Length == 7 &&
                 sessionMenuItems.Single(m => m.Items.Count == 6).Items.OfType<MenuItem>().All(m => m.IsEnabled),
                 "session context menu has copy submenu, source link and delete action");
+            var ocLeaf = leaf with { Item = leaf.Item! with { Source = "opencode", SourceSessionId = "ses_Origin01" } };
+            Check(win.BuildActions(ocLeaf).Items.OfType<MenuItem>().SelectMany(m => m.Items.OfType<MenuItem>())
+                .Any(m => m.IsEnabled && Equals(m.Header, english ? "Copy source ID" : "复制原始对话 ID")),
+                "OpenCode source ID can be copied without a deep link");
             Check(list.ItemsSource!.OfType<Desktop.LibraryRow>().All(r => r.Kind != Desktop.RowType.Origin) &&
                 leaf.Depth == 1 && leaf.Meta.Contains(english ? "2 turns" : "2 轮") &&
                 win.FindControl<TextBlock>("Sub")!.Text!.Contains(t.SourceSessionTitle),
@@ -420,7 +437,7 @@ class Program
             // Settings navigation & collaboration checks
             Press("PreferencesButton");
             var options = win.FindControl<Grid>("Options")!;
-            Check(options.IsVisible && !win.FindControl<Button>("BackButton")!.IsVisible, "open settings");
+            Check(options.IsVisible && win.FindControl<Button>("BackButton")!.IsVisible, "open settings");
             var form = win.FindControl<StackPanel>("Form")!;
             var sections = win.FindControl<StackPanel>("Sections")!;
             ComboBox Policy(string name) => AvaloniaHarness.FindAll<ComboBox>(form).Single(c => c.Name == name);
@@ -459,10 +476,10 @@ class Program
                 if (n == 4)
                 {
                     Check(LanguageBox().SelectedIndex == 0 && mock.Draft.ResolveLanguage() == (english ? "en" : "zh-CN"), "default communication follows UI");
-                    Check(Policy("DelegationPermission").SelectedIndex == 1 && Policy("NestedDelegation").SelectedIndex == 0, "default policy");
-                    Policy("DelegationPermission").SelectedIndex = 0; Flush();
+                    Check(Policy("DelegationPermission").SelectedIndex == 0 && Policy("NestedDelegation").SelectedIndex == 0, "default policy");
                     Check(!Policy("NestedDelegation").IsEnabled, "read only disables review");
                     Policy("DelegationPermission").SelectedIndex = 1; Flush();
+                    Check(Policy("NestedDelegation").IsEnabled, "workspace-write enables review");
                     var idle = Policy("IdleTimeoutMinutes");
                     Check(idle.SelectedIndex == 1, "five idle timeout choices");
                     idle.SelectedIndex = 3; Flush();
@@ -473,20 +490,21 @@ class Program
                     var code = AvaloniaHarness.FindAll<TextBox>(form).Single(t => t.Name == "CustomLanguageCode");
                     code.Text = "fr"; Flush();
                     Press("SaveButton");
-                    Check(Preferences.Load(out _).IdleTimeoutMinutes == 20, "collaboration saves 20 minute idle timeout");
+                    Check(options.IsVisible && Preferences.Load(out _).IdleTimeoutMinutes == 20, "collaboration saves 20 minute idle timeout");
                     Check(Preferences.Load(out _).CommunicationLanguage == "fr", "custom language saved");
-                    Press("PreferencesButton");
+                    Check(!string.IsNullOrEmpty(win.FindControl<TextBlock>("SavedText")!.Text), "save shows feedback while staying in settings");
                 }
                 if (n == 2)
                 {
-                    Check(probes == 3, "automatic discovery for three providers");
+                    Check(probes == 1, "large catalog probes only the expanded provider");
                     Click((Button)sections.Children[2]);
-                    Check(probes == 3, "reuse cached model lists");
+                    Check(probes == 1, "reuse cached model lists");
                     var agyToggle = AvaloniaHarness.FindAll<Button>(form).Single(b => b.Name == "Accordion_antigravity");
-                    var agyExe = AvaloniaHarness.FindAll<TextBox>(form).Single(b => b.Name == "Exe_antigravity");
-                    Check(!agyExe.IsEffectivelyVisible, "accordion collapses secondary rows by default");
+                    Check(!AvaloniaHarness.FindAll<TextBox>(form).Any(b => b.Name == "Exe_antigravity"),
+                        "collapsed providers defer field creation");
                     Click(agyToggle);
-                    Check(agyExe.IsEffectivelyVisible, "clicking accordion header expands assistant details");
+                    var agyExe = AvaloniaHarness.FindAll<TextBox>(form).Single(b => b.Name == "Exe_antigravity");
+                    Check(agyExe.IsEffectivelyVisible && probes == 2, "opening assistant details triggers discovery");
 
                     var codexExe = AvaloniaHarness.FindAll<TextBox>(form).Single(b => b.Name == "Exe_codex");
                     var codexModel = AvaloniaHarness.FindAll<TextBox>(form).Single(b => b.Name == "Model_codex");
@@ -502,8 +520,10 @@ class Program
 
                     codexModel.Text = "new-default"; Flush();
                     Press("SaveButton");
-                    Check(!options.IsVisible && Preferences.Load(out _).Model("codex") == "new-default" && Preferences.Load(out _).Effort("codex") == "high",
-                        "save returns to chat and persists model and effort");
+                    Check(options.IsVisible && Preferences.Load(out _).Model("codex") == "new-default" && Preferences.Load(out _).Effort("codex") == "high",
+                        "save stays in settings and persists model and effort");
+                    Press("BackButton");
+                    Check(!options.IsVisible, "back button returns to history");
                     Press("PreferencesButton");
                     Click((Button)sections.Children[2]);
                     AvaloniaHarness.FindAll<TextBox>(form).Single(b => b.Name == "Model_codex").Text = "discard-me"; Flush();
@@ -516,7 +536,9 @@ class Program
 
             Press("ResetButton");
             Press("SaveButton");
-            Check(Same(Preferences.Load(out _), acknowledged) && !options.IsVisible, "reset preserves guide acknowledgement and returns to chat");
+            Check(Same(Preferences.Load(out _), acknowledged) && options.IsVisible, "reset preserves guide acknowledgement and stays in settings");
+            Press("BackButton");
+            Check(!options.IsVisible, "back button leaves settings after reset");
 
             // Stop active turn & delete
             using (var db = new History())
@@ -605,7 +627,11 @@ class Program
             void Toggle(CheckBox box) { box.IsChecked = box.IsChecked != true; Flush(); }
             void Choose(string id) => Toggle(Choices().Single(c => c.Name == "Choose_" + id));
             var freshVm = (Desktop.WorkspaceViewModel)win.DataContext!;
-            Check(Choices().Length == 3 && Choices().All(c => c.IsChecked == true) && freshVm.Skills().Length == 6, "new profiles start with all three");
+            Check(Choices().Length == 4 && Choices().All(c => c.IsChecked == (c.Name != "Choose_opencode")) &&
+                freshVm.Skills().Length == 6, "OpenCode is opt-in and preserves six default routes");
+            Choose("opencode");
+            Check(SkillSetup.Directions(freshVm.Draft).Count() == 12, "selecting OpenCode enables both roles");
+            Choose("opencode");
             Choose("claude");
             Choose("codex");
             Check(!win.FindControl<Button>("SaveButton")!.IsEnabled, "one assistant cannot advance");
